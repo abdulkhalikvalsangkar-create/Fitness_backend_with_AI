@@ -1202,6 +1202,48 @@ per hour. Codes are never stored in plain text.
 
 ---
 
+### 4.16 Change email (new-email OTP) — ✅ email/password accounts only
+
+Three actions, all **authenticated** (Bearer token). Same 5-digit code, 10-minute
+expiry, 60 s resend cooldown and 5-codes-per-hour limit as §4.15. The code is
+emailed to the **new** address. The app should block Google/Apple users and
+re-authenticate the user with their current password (Firebase) before calling.
+
+**1. `auth.email_change.request`** (and **`auth.email_change.resend`**, identical)
+```json
+{ "action": "auth.email_change.request", "new_email": "new@example.com" }
+```
+```json
+{ "action": "auth.email_change.request", "sent": true,
+  "otp_length": 5, "expires_in": 600, "resend_after": 60 }
+```
+Resend invalidates the previous code. Unlike forgot-password, ineligible requests
+get a reason, so the app can show it.
+
+**2. `auth.email_change.confirm`**
+```json
+{ "action": "auth.email_change.confirm", "new_email": "new@example.com", "otp": "48213" }
+```
+```json
+{ "action": "auth.email_change.confirm", "updated": true, "email": "new@example.com" }
+```
+Updates Firebase (email set and marked verified, password unchanged) and our
+database. The code only works for the address it was sent to.
+
+| status | meaning |
+|---|---|
+| 400 | invalid `new_email`; same as the current email; already in use by another account; Google/Apple-only account (`email can only be changed for accounts that sign in with email and password`); `invalid or expired code` |
+| 401 | missing/invalid access token |
+| 429 | resend cooldown (60 s), more than 5 codes per hour, or 5 wrong guesses. Honour `Retry-After`. After the 5th wrong guess the code is dead: request a new one. |
+| 502 | the sign-in service or the code email failed; nothing was changed, retry |
+| 503 | the server has no email delivery configured |
+
+After a successful change Firebase may sign the user out of other sessions when
+their ID token next refreshes: be ready to re-authenticate and refresh the
+Firebase token. The backend session (our access token) is not revoked.
+
+---
+
 ## 5. Rendering `payload.blocks`
 
 Each block is `{ block_id, type, text, data }`. Render by `type`; fall back

@@ -19,6 +19,7 @@ from apps.api.actions import _parse_bool, action
 from apps.api.security import Principal
 from packages.account import formats
 from packages.account.deletion import delete_user_data, remove_files
+from packages.auth.email_change import EmailChangeService
 from packages.auth.password_reset import PasswordResetService, ResetError
 from packages.config import get_settings
 from packages.domain.enums import JobType
@@ -99,6 +100,40 @@ def handle_password_reset_confirm(body: dict, principal: Principal, session: Ses
 # --------------------------------------------------------------------------
 # account deletion
 # --------------------------------------------------------------------------
+
+
+# --------------------------------------------------------------------------
+# change email (authenticated; email/password accounts only)
+# --------------------------------------------------------------------------
+
+
+@action("auth.email_change.request")
+def handle_email_change_request(body: dict, principal: Principal, session: Session) -> dict[str, Any]:
+    """Email a 5-digit code to `new_email`. Also the "resend" call."""
+    try:
+        result = EmailChangeService(session).request_code(principal.user_id, body.get("new_email"))
+    except ResetError as exc:
+        raise _reset_failure(session, exc) from exc
+    return {"action": "auth.email_change.request", **result}
+
+
+@action("auth.email_change.resend")
+def handle_email_change_resend(body: dict, principal: Principal, session: Session) -> dict[str, Any]:
+    result = handle_email_change_request(body, principal, session)
+    result["action"] = "auth.email_change.resend"
+    return result
+
+
+@action("auth.email_change.confirm")
+def handle_email_change_confirm(body: dict, principal: Principal, session: Session) -> dict[str, Any]:
+    """Check the code, then change the email in Firebase and in our database."""
+    try:
+        result = EmailChangeService(session).confirm(
+            principal.user_id, body.get("new_email"), body.get("otp")
+        )
+    except ResetError as exc:
+        raise _reset_failure(session, exc) from exc
+    return {"action": "auth.email_change.confirm", **result}
 
 
 @action("auth.delete_account")

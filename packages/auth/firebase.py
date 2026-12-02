@@ -95,3 +95,50 @@ def delete_user(uid: str) -> bool:
     except auth.UserNotFoundError:
         return False
     return True
+
+
+class EmailInUse(Exception):
+    """Another Firebase account already uses this email address."""
+
+
+def get_account(uid: str) -> Optional[dict[str, Any]]:
+    """The Firebase account's current email and whether it has a password.
+
+    None if the account no longer exists. `has_password` is False for accounts
+    that only use Google/Apple sign-in.
+    """
+    _ensure_initialized()
+    from firebase_admin import auth
+
+    try:
+        record = auth.get_user(uid)
+    except auth.UserNotFoundError:
+        return None
+    return {
+        "email": (record.email or "").lower() or None,
+        "has_password": any(p.provider_id == "password" for p in record.provider_data),
+        "disabled": bool(record.disabled),
+    }
+
+
+def email_exists(email: str) -> bool:
+    """True if any Firebase account (any sign-in method) uses this email."""
+    _ensure_initialized()
+    from firebase_admin import auth
+
+    try:
+        auth.get_user_by_email(email)
+    except auth.UserNotFoundError:
+        return False
+    return True
+
+
+def set_email(uid: str, new_email: str) -> None:
+    """Change the account's email and mark it verified. The password is untouched."""
+    _ensure_initialized()
+    from firebase_admin import auth
+
+    try:
+        auth.update_user(uid, email=new_email, email_verified=True)
+    except auth.EmailAlreadyExistsError as exc:
+        raise EmailInUse(new_email) from exc
