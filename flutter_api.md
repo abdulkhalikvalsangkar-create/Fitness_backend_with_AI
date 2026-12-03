@@ -1244,6 +1244,30 @@ Firebase token. The backend session (our access token) is not revoked.
 
 ---
 
+### 4.17 `chat.feedback` — ✅ thumbs up / down on a reply
+
+Authenticated. Send the `turn_id` from the `chat` response of the reply being
+rated. The server stores the question, the answer and the user's name itself.
+
+```json
+{ "action": "chat.feedback", "turn_id": "<turn_id from chat>", "rating": "down",
+  "reason_code": "incomplete", "reason": "It did not mention diet." }
+```
+```json
+{ "action": "chat.feedback", "saved": true, "turn_id": "<turn_id>", "rating": "down",
+  "reason_code": "incomplete", "reason": "It did not mention diet." }
+```
+
+- `rating`: `"up"`, `"down"`, or `"none"` to remove an earlier rating.
+- `reason_code` and `reason` are both optional, for both ratings; send either or both.
+  - up: `accurate`, `helpful`, `easy_to_understand`, `other`
+  - down: `inaccurate`, `not_helpful`, `incomplete`, `unsafe`, `hard_to_understand`, `other`
+  - `reason` is free text, at most 1000 characters.
+- One rating per reply: sending again replaces it (including its reason).
+- `400` invalid input; `404` the reply does not exist or is not this user's.
+
+---
+
 ## 5. Rendering `payload.blocks`
 
 Each block is `{ block_id, type, text, data }`. Render by `type`; fall back

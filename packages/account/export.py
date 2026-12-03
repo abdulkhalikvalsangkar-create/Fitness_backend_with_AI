@@ -151,6 +151,12 @@ def collect(session: Session, user_id: str, progress: Optional[ProgressFn] = Non
             "WHERE user_id = :uid ORDER BY created_at",
         ),
         (
+            "chat_feedback",
+            94,
+            "SELECT question, answer, rating, reason_code, reason, updated_at FROM chat_feedback "
+            "WHERE user_id = :uid ORDER BY created_at",
+        ),
+        (
             "attachments",
             96,
             "SELECT blob_id, mime_type, size_bytes, created_at FROM blob_object "

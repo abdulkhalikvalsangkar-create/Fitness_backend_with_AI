@@ -68,6 +68,7 @@ def delete_user_data(session: Session, user_id: str) -> tuple[dict[str, int], li
         "DELETE FROM trace_span WHERE turn_id IN "
         "(SELECT turn_id FROM conversation_turn WHERE user_id = :uid)",
     )
+    run("chat_feedback", "DELETE FROM chat_feedback WHERE user_id = :uid")
     run("chat_history", "DELETE FROM conversation_turn WHERE user_id = :uid")
 
     # Attachments: collect file paths first, then drop the rows. A content-

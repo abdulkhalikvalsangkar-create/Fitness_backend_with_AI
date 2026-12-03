@@ -38,11 +38,12 @@ class ConversationRepository:
                 INSERT INTO conversation_turn
                     (turn_id, session_id, user_id, role, content, payload,
                      route_label, route_stage, route_confidence, cache_tier,
-                     latency_ms, tokens_in, tokens_out, cost_usd)
+                     latency_ms, tokens_in, tokens_out, cost_usd, user_name)
                 VALUES
                     (:tid, :sid, :uid, :role, :content, :payload,
                      :route, :stage, :conf, :tier,
-                     :lat, :tin, :tout, :cost)
+                     :lat, :tin, :tout, :cost,
+                     (SELECT display_name FROM user_profile WHERE user_id = :uid))
                 ON DUPLICATE KEY UPDATE
                     content = VALUES(content),
                     payload = VALUES(payload)

@@ -25,6 +25,7 @@ from packages.config import get_settings
 from packages.domain.enums import JobType
 from packages.connectors.openfacts import OpenFactsConnector
 from packages.restaurant import places
+from packages.storage.repositories import feedback
 from packages.storage.repositories.jobs import JobRepository
 from packages.storage.repositories.products import ProductRepository
 from packages.storage.repositories.reminders import (
@@ -134,6 +135,60 @@ def handle_email_change_confirm(body: dict, principal: Principal, session: Sessi
     except ResetError as exc:
         raise _reset_failure(session, exc) from exc
     return {"action": "auth.email_change.confirm", **result}
+
+
+# --------------------------------------------------------------------------
+# thumbs up / down on a chat reply
+# --------------------------------------------------------------------------
+
+
+@action("chat.feedback")
+def handle_chat_feedback(body: dict, principal: Principal, session: Session) -> dict[str, Any]:
+    """Save, replace or (rating "none") remove the caller's rating of a reply."""
+    turn_id = body.get("turn_id")
+    if not isinstance(turn_id, str) or not turn_id.strip():
+        raise HTTPException(status_code=400, detail="turn_id is required")
+    turn_id = turn_id.strip().removesuffix(":a")
+    if len(turn_id) > 62:
+        raise HTTPException(status_code=400, detail="turn_id is not valid")
+
+    rating = str(body.get("rating") or "").strip().lower()
+    if rating not in (*feedback.RATINGS, "none"):
+        raise HTTPException(status_code=400, detail="rating must be 'up', 'down' or 'none'")
+
+    reason_code = str(body.get("reason_code") or "").strip().lower() or None
+    reason = body.get("reason")
+    if reason is not None and not isinstance(reason, str):
+        raise HTTPException(status_code=400, detail="reason must be a string")
+    reason = (reason or "").strip() or None
+    if reason and len(reason) > feedback.REASON_MAX:
+        raise HTTPException(
+            status_code=400, detail=f"reason must be at most {feedback.REASON_MAX} characters"
+        )
+    if rating == "none":
+        reason_code = reason = None
+    elif reason_code and reason_code not in feedback.REASON_CODES[rating]:
+        allowed = ", ".join(feedback.REASON_CODES[rating])
+        raise HTTPException(status_code=400, detail=f"reason_code for '{rating}' must be one of: {allowed}")
+
+    repo = feedback.FeedbackRepository(session)
+    exchange = repo.exchange(turn_id, principal.user_id)
+    if exchange is None:
+        raise HTTPException(status_code=404, detail="chat reply not found")
+
+    if rating == "none":
+        repo.remove(turn_id, principal.user_id)
+    else:
+        repo.save(turn_id, principal.user_id, exchange, rating, reason_code, reason)
+
+    return {
+        "action": "chat.feedback",
+        "saved": True,
+        "turn_id": turn_id,
+        "rating": rating,
+        "reason_code": reason_code,
+        "reason": reason,
+    }
 
 
 @action("auth.delete_account")
