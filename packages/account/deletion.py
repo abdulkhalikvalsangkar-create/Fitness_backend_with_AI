@@ -28,6 +28,9 @@ logger = logging.getLogger(__name__)
 # cascade were missing. Counted under the keys the caller reports.
 _USER_TABLES: list[tuple[str, str]] = [
     ("reminders", "reminder"),
+    ("sleep_settings", "user_sleep_settings"),
+    ("sleep_days", "daily_sleep_summary"),
+    ("habit_logs", "habit_logs"),
     ("memories", "user_memory"),
     ("medical", "medical_report"),
     ("activities", "activity_session"),

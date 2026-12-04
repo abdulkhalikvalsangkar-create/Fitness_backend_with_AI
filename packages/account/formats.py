@@ -67,7 +67,7 @@ def render_json(document: dict[str, Any]) -> bytes:
 # Sections that are lists of rows, in the order they appear in the archive.
 _TABLE_SECTIONS = (
     "metrics", "nutrition", "activities", "medical", "memories",
-    "reminders", "consent", "chat_history", "chat_feedback", "attachments",
+    "reminders", "sleep_settings", "sleep_days", "habit_logs", "consent", "chat_history", "chat_feedback", "attachments",
 )
 _OBJECT_SECTIONS = ("account", "profile")
 

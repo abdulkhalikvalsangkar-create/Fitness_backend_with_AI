@@ -145,6 +145,25 @@ def collect(session: Session, user_id: str, progress: Optional[ProgressFn] = Non
             "days, supplement_id, pet_id, item FROM reminder WHERE user_id = :uid",
         ),
         (
+            "sleep_settings",
+            86,
+            "SELECT sleep_goal_mins, wake_alarm_time, avg_sleep_efficiency FROM user_sleep_settings "
+            "WHERE user_id = :uid",
+        ),
+        (
+            "sleep_days",
+            88,
+            "SELECT sleep_date, time_asleep_mins, time_in_bed_mins, nap_mins, latency_mins, deep_mins, "
+            "rem_mins, light_mins, awake_mins, sleep_score, sleep_bank_mins, sleep_debt_mins, "
+            "sleep_needed_mins, strain_score FROM daily_sleep_summary WHERE user_id = :uid ORDER BY sleep_date",
+        ),
+        (
+            "habit_logs",
+            90,
+            "SELECT log_date, habit_key, habit_value, source FROM habit_logs "
+            "WHERE user_id = :uid ORDER BY log_date",
+        ),
+        (
             "chat_history",
             92,
             "SELECT session_id, role, content, created_at FROM conversation_turn "

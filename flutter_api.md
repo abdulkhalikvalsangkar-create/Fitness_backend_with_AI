@@ -1296,6 +1296,70 @@ rated. The server stores the question, the answer and the user's name itself.
 
 ---
 
+### 4.18 Sleep (`sleep.settings`, `sleep.sync`, `sleep.habits`, `sleep.summary`) — ✅
+
+Authenticated. These are the endpoints of the Sleep Intelligence spec, as actions
+on `POST /`. **A day is dated by the morning the user woke up.**
+
+**Settings** (send only what changes; send nothing to read):
+```json
+{ "action": "sleep.settings", "sleep_goal_mins": 480, "wake_alarm_time": "06:30" }
+```
+Goal 240-720 minutes (default 480). Alarm `HH:MM` 24-hour, or `null`.
+
+**Sync** (up to 90 days per call; resending a day updates only the fields sent):
+```json
+{ "action": "sleep.sync", "days": [{
+  "date": "2026-12-05", "time_asleep_mins": 386, "time_in_bed_mins": 413,
+  "latency_mins": 7, "nap_mins": 20,
+  "stages": { "deep_mins": 70, "rem_mins": 85, "light_mins": 231, "awake_mins": 27 },
+  "bed_time": "2026-12-04T23:10:00", "wake_time": "2026-12-05T06:03:00",
+  "habits": { "evening_walk": true, "afternoon_nap": false } }] }
+```
+`nap_mins` is naps taken during that calendar day. Send `latency_mins: null` when
+the device does not track it (0 is stored as null). `habits` here takes only the
+auto-detected `evening_walk` and `afternoon_nap`; send them dated the day they
+happened. `sleep_score` (0-100) is optional; without it the score is derived
+from duration. Also updates the dashboard's sleep data.
+
+**Journal** (`true`/`false`; `null` clears; a manual answer overrides detection):
+```json
+{ "action": "sleep.habits", "date": "2026-12-04",
+  "habits": { "late_dinner": true, "caffeine_after_2pm": false } }
+```
+Keys: `late_dinner`, `caffeine_after_2pm`, `screen_time_before_bed`,
+`hydration_before_bed`, `evening_walk`, `afternoon_nap`. `date` is the day the
+habit happened.
+
+**Screen data:**
+```json
+{ "action": "sleep.summary", "date": "2026-12-05" }
+```
+```json
+{ "action": "sleep.summary", "date": "2026-12-05", "has_data": true,
+  "sleep_score": 88.7, "time_asleep_mins": 386, "time_in_bed_mins": 413,
+  "sleep_efficiency": 0.935, "latency_mins": 7, "bed_time": "...", "wake_time": "...",
+  "stages": { "deep": { "mins": 70, "percent": 17 }, "rem": {}, "light": {}, "awake": {} },
+  "sleep_goal_mins": 480, "sleep_bank_mins": -189, "tonight_sleep_debt_mins": 47,
+  "strain_score": 12.4, "strain_bonus_mins": 15, "today_nap_mins": 20,
+  "sleep_needed_mins": 522, "avg_sleep_efficiency": 0.9,
+  "wake_alarm_time": "06:30", "time_in_bed_needed_mins": 580,
+  "target_bedtime": "20:50", "wind_down_time": "20:05",
+  "bank_nights": [{ "date": "2026-12-05", "weight": 1.0, "diff_mins": -94,
+                    "time_asleep_mins": 386, "nap_mins": 0 }],
+  "habits_today": { "late_dinner": true },
+  "what_affected_sleep": [{ "habit_key": "late_dinner", "label": "Late dinner",
+    "status": "unlocked", "impact_percent": -11, "yes_count": 12, "no_count": 18,
+    "days_remaining": 0, "significant": true }] }
+```
+Values the device did not provide are `null` (never 0): show `--`. `stages` is
+`null` if none were synced. `target_bedtime`/`wind_down_time` are `null` until an
+alarm is set. A habit is `locked` until 5 yes and 5 no days that each have a
+following night. `impact_percent` is the difference in average sleep score
+(points) between yes and no days, over 90 days.
+
+---
+
 ## 5. Rendering `payload.blocks`
 
 Each block is `{ block_id, type, text, data }`. Render by `type`; fall back
