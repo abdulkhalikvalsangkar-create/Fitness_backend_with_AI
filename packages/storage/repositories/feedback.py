@@ -26,7 +26,7 @@ _DOCUMENT_PREFIX = "User uploaded document text:"
 _QUESTION_MARKER = "\n\nQuestion: "
 
 
-def _asked(content: Optional[str]) -> Optional[str]:
+def asked(content: Optional[str]) -> Optional[str]:
     if content and content.startswith(_DOCUMENT_PREFIX) and _QUESTION_MARKER in content:
         return content.rsplit(_QUESTION_MARKER, 1)[1]
     return content
@@ -50,13 +50,13 @@ class FeedbackRepository:
         reply = by_role.get("assistant")
         if reply is None:
             return None
-        asked = by_role.get("user")
+        question = by_role.get("user")
 
         name = reply["user_name"] or self.session.execute(
             text("SELECT display_name FROM user_profile WHERE user_id = :uid"), {"uid": user_id}
         ).scalar()
         return {
-            "question": _asked(asked["content"]) if asked else None,
+            "question": asked(question["content"]) if question else None,
             "answer": reply["content"],
             "user_name": name,
         }

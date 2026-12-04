@@ -30,6 +30,7 @@ from packages.storage.db import session_scope
 from packages.storage.repositories.cache import CacheRepository
 from packages.storage.repositories.conversation import ConversationRepository
 from packages.storage.repositories.faq import FaqRepository
+from packages.storage.repositories.feedback import asked
 from packages.storage.repositories.health import HealthRepository
 from packages.storage.repositories.jobs import JobRepository
 from packages.storage.repositories.users import UserRepository
@@ -1013,15 +1014,67 @@ def handle_history(body: dict, principal: Principal, session: Session) -> dict[s
     session_id = body.get("session_id")
     if not session_id:
         raise HTTPException(status_code=400, detail="session_id is required")
-    turns = ConversationRepository(session).recent_turns(
-        str(session_id), principal.user_id, limit=int(body.get("limit") or 20)
+    limit, offset = _page(body, default=20, maximum=100)
+    turns = ConversationRepository(session).page_turns(
+        str(session_id), principal.user_id, limit, offset
     )
+    has_more = len(turns) > limit
+    if has_more:
+        turns = turns[1:]  # the extra row is the oldest
     return {
         "action": "history",
+        "session_id": str(session_id),
         "turns": [
-            {"role": t["role"], "content": t["content"], "created_at": str(t["created_at"])}
+            {
+                "turn_id": t["turn_id"].removesuffix(":a"),
+                "role": t["role"],
+                "content": asked(t["content"]) if t["role"] == "user" else t["content"],
+                "created_at": str(t["created_at"]),
+                "rating": t["rating"],
+            }
             for t in turns
         ],
+        "has_more": has_more,
+        "next_offset": offset + len(turns) if has_more else None,
+    }
+
+
+def _page(body: dict, *, default: int, maximum: int) -> tuple[int, int]:
+    try:
+        limit = int(body.get("limit") or default)
+        offset = int(body.get("offset") or 0)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="limit and offset must be integers") from exc
+    return max(1, min(limit, maximum)), max(0, min(offset, 100_000))
+
+
+def _snippet(value: Optional[str], length: int) -> str:
+    flat = " ".join((value or "").split())
+    return flat if len(flat) <= length else flat[: length - 1].rstrip() + "…"
+
+
+@action("history.sessions")
+def handle_history_sessions(body: dict, principal: Principal, session: Session) -> dict[str, Any]:
+    """Every chat conversation of the signed-in user, for restoring the list."""
+    limit, offset = _page(body, default=20, maximum=100)
+    rows = ConversationRepository(session).list_sessions(principal.user_id, limit, offset)
+    has_more = len(rows) > limit
+    rows = rows[:limit]
+    return {
+        "action": "history.sessions",
+        "sessions": [
+            {
+                "session_id": r["session_id"],
+                "title": _snippet(asked(r["first_message"]), 60),
+                "last_message": _snippet(asked(r["last_message"]), 120),
+                "message_count": int(r["message_count"]),
+                "started_at": str(r["started_at"]),
+                "updated_at": str(r["updated_at"]),
+            }
+            for r in rows
+        ],
+        "has_more": has_more,
+        "next_offset": offset + len(rows) if has_more else None,
     }
 
 

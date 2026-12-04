@@ -395,18 +395,42 @@ def personal_agent(state: ConversationState, session: Session) -> ConversationSt
     user-scoped tools. Every tool is bound to this caller's `user_id`, so it
     cannot address another user's rows whatever the model asks for.
     """
-    from packages.chains.personal import PersonalAgent
+    from packages.chains.personal import DOCUMENT_PREFIX, PersonalAgent, answer_about_document
     from packages.chains.providers import is_configured
     from packages.tools.health_tools import HealthToolset
 
-    FaqRepository(session).record_unmatched(
-        state.input.text,
-        state.request.locale,
-        route_label=str(state.route.label.value) if state.route else None,
-    )
+    about_document = state.input.text.startswith(DOCUMENT_PREFIX)
+    # The unmatched-question list is an FAQ authoring backlog. A user's report
+    # must not be copied into it.
+    if not about_document:
+        FaqRepository(session).record_unmatched(
+            state.input.text,
+            state.request.locale,
+            route_label=str(state.route.label.value) if state.route else None,
+        )
 
     context = state.context
     blocks: list[AnswerBlock] = []
+
+    if about_document and is_configured():
+        # No metric card and no tool evidence: the answer is about the file, so
+        # guard_out has no health-data spans to check it against either.
+        result = answer_about_document(state.input.text, context)
+        for completion in result.completions:
+            state.telemetry.token_costs.append(completion.to_cost("document_answer"))
+        if result.ok:
+            blocks.append(templates.text_block("document_1", result.text))
+        else:
+            state.flags.degraded_sources.append("model_provider")
+            blocks.append(
+                templates.text_block(
+                    "document_error_1",
+                    "I read your document but couldn't reach the reasoning service just now. "
+                    "Try again in a moment.",
+                )
+            )
+        state.draft.answer_blocks = blocks
+        return state
 
     # The metric card is rendered from structured data regardless of whether
     # the model answers — the client can display it natively, and it survives a

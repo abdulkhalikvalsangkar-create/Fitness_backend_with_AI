@@ -80,6 +80,63 @@ class ConversationRepository:
         ).mappings().all()
         return [dict(r) for r in reversed(rows)]
 
+    def list_sessions(self, user_id: str, limit: int, offset: int) -> list[dict[str, Any]]:
+        """This user's conversations, most recently active first.
+
+        Only sessions where the user typed something: a scan on its own also
+        records turns, but it is not a chat to reopen. Returns up to
+        `limit + 1` rows so the caller can tell whether there are more.
+        """
+        rows = self.session.execute(
+            text(
+                "SELECT session_id, COUNT(*) AS message_count, MIN(created_at) AS started_at, "
+                "MAX(created_at) AS updated_at FROM conversation_turn WHERE user_id = :uid "
+                "GROUP BY session_id "
+                "HAVING SUM(CASE WHEN role = 'user' AND content <> '' THEN 1 ELSE 0 END) > 0 "
+                "ORDER BY updated_at DESC, session_id LIMIT :lim OFFSET :off"
+            ),
+            {"uid": user_id, "lim": limit + 1, "off": offset},
+        ).mappings().all()
+
+        sessions = [dict(r) for r in rows]
+        for item in sessions:
+            params = {"uid": user_id, "sid": item["session_id"]}
+            item["first_message"] = self.session.execute(
+                text(
+                    "SELECT content FROM conversation_turn WHERE user_id = :uid AND session_id = :sid "
+                    "AND role = 'user' AND content <> '' ORDER BY created_at, turn_id LIMIT 1"
+                ),
+                params,
+            ).scalar()
+            item["last_message"] = self.session.execute(
+                text(
+                    "SELECT content FROM conversation_turn WHERE user_id = :uid AND session_id = :sid "
+                    "AND content <> '' ORDER BY created_at DESC, turn_id DESC LIMIT 1"
+                ),
+                params,
+            ).scalar()
+        return sessions
+
+    def page_turns(self, session_id: str, user_id: str, limit: int, offset: int) -> list[dict[str, Any]]:
+        """Turns for display, newest page first, each page oldest-to-newest.
+
+        `offset` counts back from the newest turn. Returns up to `limit + 1`
+        rows (the extra one, if any, is the oldest) so the caller knows whether
+        older turns remain. `turn_id` breaks timestamp ties, which keeps a
+        question ("t") ahead of its reply ("t:a").
+        """
+        rows = self.session.execute(
+            text(
+                "SELECT t.turn_id, t.role, t.content, t.created_at, f.rating "
+                "FROM conversation_turn t LEFT JOIN chat_feedback f "
+                "  ON t.role = 'assistant' AND f.turn_id = REPLACE(t.turn_id, :suffix, '') AND f.user_id = t.user_id "
+                "WHERE t.session_id = :sid AND t.user_id = :uid "
+                "ORDER BY t.created_at DESC, t.turn_id DESC LIMIT :lim OFFSET :off"
+            ),
+            {"sid": session_id, "uid": user_id, "lim": limit + 1, "off": offset, "suffix": ":a"},
+        ).mappings().all()
+        return [dict(r) for r in reversed(rows)]
+
     def get_summary(self, session_id: str, user_id: str) -> Optional[str]:
         row = self.session.execute(
             text(

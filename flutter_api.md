@@ -906,16 +906,44 @@ it is never put in the assistant's prompt; send `age_band` for that.
 
 ---
 
-### 4.7 `history` — ✅ recent turns in a session
+### 4.7 `history.sessions` and `history` — ✅ restore chats
+
+Authenticated. Use these after a reinstall or on a new device.
+
+**List the user's conversations** (most recently active first):
 
 ```jsonc
-{ "action": "history", "session_id": "...", "limit": 20 }   // session_id REQUIRED, or 400
+{ "action": "history.sessions", "limit": 20, "offset": 0 }   // both optional, limit max 100
+```
+```jsonc
+{ "action": "history.sessions",
+  "sessions": [{ "session_id": "...", "title": "How can I sleep better?",
+                 "last_message": "Keep a regular bedtime...", "message_count": 6,
+                 "started_at": "2026-12-01 09:10:00", "updated_at": "2026-12-01 09:14:22" }],
+  "has_more": false, "next_offset": null }
 ```
 
+`title` is the first thing the user asked. Times are UTC. Sessions holding only
+a scan (nothing typed) are not listed.
+
+**Open one conversation:**
+
 ```jsonc
-{ "action": "history",
-  "turns": [{ "role": "user", "content": "...", "created_at": "2026-08-05 12:01:33" }] }
+{ "action": "history", "session_id": "...", "limit": 20, "offset": 0 }   // session_id required
 ```
+```jsonc
+{ "action": "history", "session_id": "...",
+  "turns": [{ "turn_id": "...", "role": "user", "content": "...",
+              "created_at": "2026-08-05 12:01:33", "rating": null }],
+  "has_more": true, "next_offset": 20 }
+```
+
+The first page is the **newest** messages, listed oldest to newest. Send
+`offset: next_offset` for older ones (limit max 100). `rating` is `"up"`,
+`"down"` or `null` on assistant replies; use `turn_id` with `chat.feedback`.
+`content` is plain text: cards/blocks and attachments are not returned.
+
+To continue a conversation, send its `session_id` with the next `chat` call.
 
 ---
 
