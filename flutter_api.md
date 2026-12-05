@@ -1322,6 +1322,27 @@ auto-detected `evening_walk` and `afternoon_nap`; send them dated the day they
 happened. `sleep_score` (0-100) is optional; without it the score is derived
 from duration. Also updates the dashboard's sleep data.
 
+**Preferred: send the raw sessions** and let the backend calculate. Same action,
+`sessions` instead of `days` (up to 300 per call):
+```json
+{ "action": "sleep.sync", "sessions": [{
+  "start": "2026-12-04T23:10:00+05:30", "end": "2026-12-05T06:03:00+05:30",
+  "source": "health_connect",
+  "stages": [
+    { "stage": "awake_in_bed", "start": "2026-12-04T23:10:00+05:30", "end": "2026-12-04T23:17:00+05:30" },
+    { "stage": "light", "start": "2026-12-04T23:17:00+05:30", "end": "2026-12-05T06:03:00+05:30" }
+  ] }] }
+```
+Pass each record as the device gives it; do not total anything. A UTC offset is
+required. Stages: `light`, `deep`, `rem`, `sleeping`, `awake`, `awake_in_bed`,
+`out_of_bed`, `unknown` (Health Connect); `in_bed`, `asleep_unspecified`,
+`asleep_core`, `asleep_deep`, `asleep_rem`, `awake` (HealthKit). For HealthKit,
+group the samples of one night into one session. The backend derives time asleep,
+time in bed, stages, latency, bed/wake time, naps (a session starting 10:00-18:00
+and under 3 hours) and the `afternoon_nap` habit. Always send every session of a
+day you sync. Resending a session with the same `start` replaces it.
+`evening_walk` is detected from the workouts sent with `health.sync` (4.19).
+
 **Journal** (`true`/`false`; `null` clears; a manual answer overrides detection):
 ```json
 { "action": "sleep.habits", "date": "2026-12-04",
@@ -1357,6 +1378,40 @@ Values the device did not provide are `null` (never 0): show `--`. `stages` is
 alarm is set. A habit is `locked` until 5 yes and 5 no days that each have a
 following night. `impact_percent` is the difference in average sleep score
 (points) between yes and no days, over 90 days.
+
+---
+
+### 4.19 Raw device data (`health.sync`) — ✅
+
+Authenticated. Send Health Connect / HealthKit records as they are; the backend
+totals them and calculates strain and recovery. Up to 5000 samples and 300
+workouts per call.
+```json
+{ "action": "health.sync",
+  "samples": [
+    { "metric": "steps", "start": "2026-12-04T09:00:00+05:30", "end": "2026-12-04T09:10:00+05:30",
+      "value": 640, "source": "watch" },
+    { "metric": "hrv", "start": "2026-12-05T03:00:00+05:30", "value": 52, "source": "watch" } ],
+  "workouts": [
+    { "activity_type": "walking", "start": "2026-12-04T18:00:00+05:30",
+      "end": "2026-12-04T18:30:00+05:30", "calories": 120, "distance_m": 2100 } ] }
+```
+```json
+{ "action": "health.sync", "stored_samples": 2, "stored_workouts": 1 }
+```
+- `metric`: `steps` (count for the interval), `heart_rate`, `resting_heart_rate`
+  (bpm), `hrv` (ms). `start` needs a UTC offset. `source` identifies the device
+  or app that recorded it.
+- Resending a record with the same `start` replaces it. **Send all of a day's
+  records for a source**, not only the new total.
+- Daily values: steps are summed per source and the largest source is used;
+  HRV and resting heart rate are averaged. `heart_rate` is stored but not yet
+  used in any score. Resting heart rate is not estimated from it.
+- A workout over 15 minutes starting 5-9 PM logs the `evening_walk` habit.
+- Then call `dashboard` for the scores.
+- **Stop sending** `strain`, `recovery`, `sleep`, `sleep_hours`, `steps`, `rhr`,
+  `hrv` and `activities` through `sync` once this is used: a synced score
+  overrides the backend's calculation, and activities would count twice.
 
 ---
 

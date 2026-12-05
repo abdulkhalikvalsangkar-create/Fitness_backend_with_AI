@@ -5,6 +5,7 @@ SQL is portable (update, then insert) so the flow is tested against SQLite.
 
 from __future__ import annotations
 
+import json
 from datetime import date, datetime, timezone
 from typing import Any, Mapping, Optional
 
@@ -121,6 +122,47 @@ class SleepRepository:
             self.session.execute(
                 text(f"INSERT INTO daily_sleep_summary ({names}) VALUES ({marks})"), params
             )
+
+    # -- raw sessions ------------------------------------------------------
+
+    def save_session(
+        self, start: str, end: str, day: date, source: Optional[str], stages: list[dict[str, str]]
+    ) -> None:
+        """Store one device session; sending the same start again replaces it."""
+        params = {
+            "uid": self.user_id, "start": start, "end": end, "day": day,
+            "source": source, "stages": json.dumps(stages), "now": _now(),
+        }
+        self.session.execute(
+            text("DELETE FROM sleep_session WHERE user_id = :uid AND start_time = :start"), params
+        )
+        self.session.execute(
+            text(
+                "INSERT INTO sleep_session (user_id, start_time, end_time, sleep_date, source, "
+                "stages_json, updated_at) VALUES (:uid, :start, :end, :day, :source, :stages, :now)"
+            ),
+            params,
+        )
+
+    def sessions(self, day: date) -> list[dict[str, Any]]:
+        rows = self.session.execute(
+            text(
+                "SELECT start_time, end_time, stages_json FROM sleep_session "
+                "WHERE user_id = :uid AND sleep_date = :day"
+            ),
+            {"uid": self.user_id, "day": day},
+        ).mappings().all()
+        return [
+            {
+                "start": datetime.fromisoformat(r["start_time"]),
+                "end": datetime.fromisoformat(r["end_time"]),
+                "stages": [
+                    (s["stage"], datetime.fromisoformat(s["start"]), datetime.fromisoformat(s["end"]))
+                    for s in json.loads(r["stages_json"])
+                ],
+            }
+            for r in rows
+        ]
 
     # -- habits ------------------------------------------------------------
 

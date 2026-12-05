@@ -1398,3 +1398,4 @@ def handle_admin_jobs(body: dict, principal: Principal, session: Session) -> dic
 # imports `action` from this one.
 from apps.api import app_actions as _app_actions  # noqa: E402,F401
 from apps.api import sleep_actions as _sleep_actions  # noqa: E402,F401
+from apps.api import health_actions as _health_actions  # noqa: E402,F401

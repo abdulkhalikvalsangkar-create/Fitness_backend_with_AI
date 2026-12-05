@@ -83,13 +83,17 @@ class FormulaTests(unittest.TestCase):
         self.assertEqual((item["yes_count"], item["no_count"]), (6, 5))
 
 
-def sqlite_schema() -> list[str]:
+def sqlite_schema(sql: str = "") -> list[str]:
     """The real migration's tables, reduced to what SQLite accepts."""
-    sql = Path("packages/storage/migrations/013_sleep.sql").read_text(encoding="utf8")
+    sql = sql or "".join(
+        Path(f"packages/storage/migrations/{name}.sql").read_text(encoding="utf8")
+        for name in ("013_sleep", "014_sleep_session")
+    )
     sql = re.sub(r"--[^\n]*", "", sql)
     statements = []
     for statement in filter(str.strip, sql.split(";")):
         statement = re.sub(r",\s*CONSTRAINT[^\n]*", "", statement)
+        statement = re.sub(r",\s*KEY [^\n]*\)", "", statement)
         statement = re.sub(r"\)\s*ENGINE=.*$", ")", statement.strip(), flags=re.S)
         statements.append(statement.replace("CURRENT_TIMESTAMP(3)", "CURRENT_TIMESTAMP"))
     return statements
@@ -193,6 +197,51 @@ class SleepActionTests(unittest.TestCase):
         self.assert_400(sleep_actions.handle_sleep_habits, date=TODAY.isoformat(), habits={"nope": True})
         self.assert_400(sleep_actions.handle_sleep_summary, date="2999-01-01")
         self.assertEqual(self.session.execute(text("SELECT COUNT(*) FROM daily_sleep_summary")).scalar(), 0)
+
+    def record(self, start: str, end: str, *stages) -> dict:
+        def at(value: str) -> str:
+            days_ago, clock = value.split(" ")
+            return f"{ago(int(days_ago)).isoformat()}T{clock}:00+05:30"
+
+        return {"start": at(start), "end": at(end),
+                "stages": [{"stage": n, "start": at(s), "end": at(e)} for n, s, e in stages]}
+
+    def send(self, *sessions):
+        return self.call(sleep_actions.handle_sleep_sync, sessions=list(sessions))
+
+    def test_backend_calculates_from_raw_sessions(self) -> None:
+        night = self.record(
+            "2 23:00", "1 06:00",
+            ("awake_in_bed", "2 23:00", "2 23:10"), ("light", "2 23:10", "1 03:00"),
+            ("deep", "1 03:00", "1 04:00"), ("rem", "1 04:00", "1 05:30"), ("awake", "1 05:30", "1 06:00"),
+        )
+        nap = self.record("1 14:00", "1 14:30")
+        self.send(night, nap)
+        self.send(night, nap)  # resending must not double anything
+        result = self.summary(date=ago(1).isoformat())
+        self.assertEqual((result["time_asleep_mins"], result["time_in_bed_mins"]), (380, 420))
+        self.assertEqual((result["latency_mins"], result["today_nap_mins"]), (10, 30))
+        self.assertEqual(result["stages"]["deep"]["mins"], 60)
+        self.assertEqual(result["habits_today"], {"afternoon_nap": True})
+        self.assertEqual(self.session.execute(text("SELECT COUNT(*) FROM sleep_session")).scalar(), 2)
+
+    def test_two_devices_recording_one_night_count_once(self) -> None:
+        watch = self.record("1 23:00", "0 06:00", ("light", "1 23:00", "0 06:00"))
+        phone = self.record("1 22:50", "0 06:10")
+        self.send(watch, phone)
+        result = self.summary()
+        self.assertEqual(result["time_asleep_mins"], 420)
+        self.assertIsNone(result["latency_mins"])  # nothing marked in-bed
+
+    def test_bad_sessions_are_rejected(self) -> None:
+        good = self.record("1 23:00", "0 06:00")
+        for bad in (
+            {**good, "start": "2026-01-01T23:00:00"},
+            {**good, "end": good["start"]},
+            {**good, "stages": [{**good, "stage": "dreaming"}]},
+        ):
+            self.assert_400(sleep_actions.handle_sleep_sync, sessions=[good, bad])
+        self.assertEqual(self.session.execute(text("SELECT COUNT(*) FROM sleep_session")).scalar(), 0)
 
     def test_users_only_see_their_own_sleep(self) -> None:
         self.sync(self.night(0))

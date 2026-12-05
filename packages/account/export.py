@@ -158,6 +158,18 @@ def collect(session: Session, user_id: str, progress: Optional[ProgressFn] = Non
             "sleep_needed_mins, strain_score FROM daily_sleep_summary WHERE user_id = :uid ORDER BY sleep_date",
         ),
         (
+            "sleep_sessions",
+            89,
+            "SELECT start_time, end_time, sleep_date, source, stages_json FROM sleep_session "
+            "WHERE user_id = :uid ORDER BY start_time",
+        ),
+        (
+            "health_samples",
+            89,
+            "SELECT metric, start_time, end_time, sample_value, source FROM health_sample "
+            "WHERE user_id = :uid ORDER BY metric, start_time",
+        ),
+        (
             "habit_logs",
             90,
             "SELECT log_date, habit_key, habit_value, source FROM habit_logs "

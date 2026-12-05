@@ -8,7 +8,7 @@ same three endpoints, plus settings, are actions.
 from __future__ import annotations
 
 import re
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any, Optional
 
 from fastapi import HTTPException
@@ -18,12 +18,15 @@ from apps.api.actions import action
 from apps.api.security import Principal
 from packages.health import build_dashboard
 from packages.health import sleep as maths
+from packages.health import sleep_sessions
 from packages.health.scores import sleep_score
 from packages.storage.repositories.health import HealthRepository
 from packages.storage.repositories.sleep import SleepRepository
 from packages.storage.repositories.users import UserRepository
 
 MAX_SYNC_DAYS = 90
+MAX_SESSIONS = 300
+MAX_STAGES = 500
 _ALARM_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 
 
@@ -143,16 +146,81 @@ def _day_values(item: dict) -> dict[str, Any]:
     return values
 
 
+def _moment(value: Any, field: str) -> datetime:
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise _bad(f"{field}: expected an ISO 8601 date-time") from exc
+    if parsed.tzinfo is None:
+        raise _bad(f"{field} needs a UTC offset, e.g. +05:30")
+    return parsed
+
+
+def _span(item: Any, field: str) -> tuple[datetime, datetime]:
+    if not isinstance(item, dict):
+        raise _bad(f"{field} must be an object")
+    start, end = _moment(item.get("start"), f"{field}.start"), _moment(item.get("end"), f"{field}.end")
+    if not timedelta(0) < end - start <= timedelta(hours=24):
+        raise _bad(f"{field}: end must be after start, within 24 hours")
+    return start, end
+
+
+def _session(item: Any, field: str) -> dict[str, Any]:
+    start, end = _span(item, field)
+    raw = item.get("stages") or []
+    if not isinstance(raw, list) or len(raw) > MAX_STAGES:
+        raise _bad(f"{field}.stages must be a list of at most {MAX_STAGES}")
+    stages = []
+    for index, stage in enumerate(raw):
+        where = f"{field}.stages[{index}]"
+        stage_start, stage_end = _span(stage, where)
+        name = str(stage.get("stage") or "").lower()
+        if name not in sleep_sessions.STAGES:
+            raise _bad(f"{where}.stage must be one of: {', '.join(sorted(sleep_sessions.STAGES))}")
+        stages.append((name, stage_start, stage_end))
+    source = item.get("source")
+    parsed = {"start": start, "end": end, "stages": stages,
+              "source": str(source)[:64] if source else None}
+    _day(sleep_sessions.belongs_to(parsed).isoformat(), field)
+    return parsed
+
+
+def _store_sessions(repo: SleepRepository, sessions: list[dict]) -> list[tuple[date, dict, dict]]:
+    """Save raw sessions, then rebuild each touched day from everything stored."""
+    touched = set()
+    for item in sessions:
+        day = sleep_sessions.belongs_to(item)
+        touched.add(day)
+        repo.save_session(
+            item["start"].isoformat(), item["end"].isoformat(), day, item["source"],
+            [{"stage": n, "start": s.isoformat(), "end": e.isoformat()} for n, s, e in item["stages"]],
+        )
+    rebuilt = []
+    for day in sorted(touched):
+        stored = repo.sessions(day)
+        habits = {"afternoon_nap": True} if sleep_sessions.took_afternoon_nap(stored, day) else {}
+        rebuilt.append((day, sleep_sessions.summarise(stored, day), habits))
+    return rebuilt
+
+
 @action("sleep.sync")
 def handle_sleep_sync(body: dict, principal: Principal, session: Session) -> dict[str, Any]:
-    """Store parsed wearable sleep and auto-detected habits, then recalculate."""
-    items = body.get("days")
-    if not isinstance(items, list) or not items:
-        raise _bad("days must be a non-empty list")
+    """Store device sleep sessions (or daily totals) and recalculate.
+
+    `sessions` is preferred: the raw records are kept and the backend does the
+    arithmetic. `days` takes totals the app worked out itself.
+    """
+    items = body.get("days") or []
+    raw_sessions = body.get("sessions") or []
+    if not isinstance(items, list) or not isinstance(raw_sessions, list) or not (items or raw_sessions):
+        raise _bad("send sessions or days as a non-empty list")
+    if len(raw_sessions) > MAX_SESSIONS:
+        raise _bad(f"at most {MAX_SESSIONS} sessions per call")
     if len(items) > MAX_SYNC_DAYS:
         raise _bad(f"at most {MAX_SYNC_DAYS} days per call")
 
     # Validate everything before writing anything.
+    sessions = [_session(item, f"sessions[{i}]") for i, item in enumerate(raw_sessions)]
     parsed = []
     for item in items:
         if not isinstance(item, dict):
@@ -167,6 +235,8 @@ def handle_sleep_sync(body: dict, principal: Principal, session: Session) -> dic
     UserRepository(session).upsert(principal.user_id)
     repo = SleepRepository(session, principal.user_id)
     health = HealthRepository(session, principal.user_id)
+    # Session-derived numbers go last, so they win over app totals for a day.
+    parsed += _store_sessions(repo, sessions)
 
     for day, values, habits in parsed:
         merged = {**(repo.nights(day, day).get(day) or {}), **values}
@@ -199,7 +269,7 @@ def handle_sleep_sync(body: dict, principal: Principal, session: Session) -> dic
              "sleep_needed_mins": plan["needed"], "strain_score": plan["strain"]},
         )
 
-    return {"action": "sleep.sync", "synced_days": len(parsed), "recalculated_days": len(affected)}
+    return {"action": "sleep.sync", "synced_days": len({day for day, _, _ in parsed}), "stored_sessions": len(sessions), "recalculated_days": len(affected)}
 
 
 @action("sleep.habits")
