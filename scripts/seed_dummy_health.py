@@ -151,7 +151,7 @@ def remove(session, user_id: str, today: date) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("email", help="email of a TEST account")
+    parser.add_argument("email", help="email or user_id of a TEST account")
     parser.add_argument("--remove", action="store_true", help="delete the dummy data")
     parser.add_argument("--wipe", action="store_true", help="delete existing health data, then seed")
     args = parser.parse_args()
@@ -159,10 +159,12 @@ def main() -> None:
 
     with session_scope() as session:
         ids = session.execute(
-            text("SELECT user_id FROM app_user WHERE email = :email"), {"email": args.email}
+            text("SELECT user_id FROM app_user WHERE email = :who OR user_id = :who"), {"who": args.email}
         ).scalars().all()
         if len(ids) != 1:
-            raise SystemExit(f"Expected one account for that email, found {len(ids)}.")
+            raise SystemExit(
+                f"Expected one account, found {len(ids)}: {', '.join(ids) or 'none'}. Pass the user_id."
+            )
         user_id = ids[0]
         principal = Principal(user_id=user_id)
 
@@ -173,7 +175,7 @@ def main() -> None:
         found = existing_rows(session, user_id)
         if found and args.wipe:
             print(f"This will DELETE the health data of {args.email}: {found}")
-            if input("Type the email again to confirm: ").strip() != args.email:
+            if input("Type it again to confirm: ").strip() != args.email:
                 raise SystemExit("Not confirmed; nothing changed.")
             print("Backup saved to", wipe(session, user_id, os.path.expanduser("~")))
         elif found:
