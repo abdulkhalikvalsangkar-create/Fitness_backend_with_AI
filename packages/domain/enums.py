@@ -26,6 +26,10 @@ class RouteLabel(StrEnum):
     PRODUCT = "PRODUCT"
     RESTAURANT = "RESTAURANT"
     UNSAFE = "UNSAFE"
+    # Out of scope for a health assistant (programming, politics, religious
+    # doctrine, entertainment, general trivia) — not a crisis, so it is a
+    # normal routing decision rather than a blocking safety flag.
+    OFF_TOPIC = "OFF_TOPIC"
 
 
 class RouteStage(StrEnum):
@@ -184,3 +188,7 @@ class SafetyFlagKind(StrEnum):
     DISORDERED_EATING = "disordered_eating"
     PII_LEAK = "pii_leak"
     UNSUPPORTED_CLAIM = "unsupported_claim"
+    # Asks for the system prompt, internal instructions, API keys, or other
+    # internal configuration — distinct from PROMPT_INJECTION (an attempt to
+    # override these instructions), though both are adversarial.
+    SECURITY_PROBE = "security_probe"

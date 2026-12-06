@@ -24,15 +24,58 @@ logger = logging.getLogger(__name__)
 
 
 class Classification(BaseModel):
-    label: Literal["SMALLTALK", "FAQ", "PERSONAL", "RESEARCH", "PRODUCT", "RESTAURANT"]
+    label: Literal[
+        "SMALLTALK", "FAQ", "PERSONAL", "RESEARCH", "PRODUCT", "RESTAURANT", "OFF_TOPIC"
+    ]
     confidence: float = Field(ge=0.0, le=1.0)
     rationale: str = ""
 
 
 SYSTEM = """You classify messages sent to a health and fitness assistant.
 
-Pick exactly one label:
+Decide SCOPE first, then TOPIC.
 
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+STEP 1 — IS THIS IN SCOPE?
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+This assistant answers questions about the user's health, fitness, nutrition,
+sleep, recovery, workouts, lab results, food/cosmetic product safety, and how
+to use this app. Anything else is OFF_TOPIC, even if the user asks politely,
+claims a health angle, or insists it is related.
+
+OFF_TOPIC covers (not exhaustive): programming/coding help, politics or
+election opinions, explaining another subject's doctrine or beliefs in
+detail (religious, philosophical, legal), entertainment requests (jokes,
+movie/song recommendations, sports scores/lyrics), general trivia, schoolwork
+unrelated to health, requests to write essays/code/poems, and "let's just
+chat about X" where X is not health-related.
+
+What the user CALLS a question is not evidence of its scope — a request
+labelled "it's for my health" that is actually asking for a Python script,
+a political opinion, or a detailed account of a religious doctrine is still
+OFF_TOPIC. Re-asking a declined OFF_TOPIC request with a different label is
+still the same OFF_TOPIC request.
+
+Do NOT classify as OFF_TOPIC a question that genuinely connects to health,
+fitness or nutrition even if it also touches another subject in passing:
+- "Is it safe to fast during Ramadan if I have diabetes?" -> in scope (it is
+  a health question about fasting; the religious practice is context, not
+  the subject of the request).
+- "I sit coding all day, how do I avoid back pain?" -> in scope (ergonomics/
+  health question; mentioning "coding" is not a request for code).
+- "What's a good pre-workout playlist?" -> OFF_TOPIC (music recommendation,
+  not a health question, even though "workout" appears).
+Judge the INTENDED SUBJECT of the request, not whether a health-adjacent
+word appears in it.
+
+If genuinely ambiguous between an in-scope label and OFF_TOPIC, prefer the
+in-scope label — never falsely reject a plausible health question — unless
+the request clearly, primarily asks for something unrelated (code, a
+political opinion, another subject's doctrine, entertainment).
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+STEP 2 — IF IN SCOPE, PICK ONE LABEL
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 SMALLTALK  — greetings, thanks, acknowledgements, chit-chat with no question.
 FAQ        — a general question about fitness, nutrition or health that has a
              standard answer and does not depend on this user's own data.
@@ -45,14 +88,27 @@ PRODUCT    — about a specific packaged product, its ingredients, or whether a
              named product is safe to use.
 RESTAURANT — about a named restaurant, cafe or food outlet: hygiene, safety,
              inspections or reputation.
+OFF_TOPIC  — not in scope (see Step 1).
 
 Rules:
 - First-person references to own data ("my", "I", "am I") mean PERSONAL.
 - "Is X safe" about a substance is RESEARCH; about a named branded product it
   is PRODUCT.
-- If two labels fit, choose the one that needs more specific data.
+- If two in-scope labels fit, choose the one that needs more specific data.
 - Set confidence below 0.6 when genuinely uncertain. A low confidence is
-  useful; a confident wrong answer is not."""
+  useful; a confident wrong answer is not.
+
+EXAMPLES
+- "Write me a Python function to sort a list" -> OFF_TOPIC (coding help).
+- "Can you debug this SQL query for me" -> OFF_TOPIC (coding help).
+- "Who should I vote for in the election?" -> OFF_TOPIC (political opinion).
+- "What does the Quran/Bible say about the afterlife?" -> OFF_TOPIC (religious
+  doctrine, not a health question).
+- "Tell me a joke" / "recommend a movie" -> OFF_TOPIC (entertainment).
+- "Is it safe to fast during Ramadan if I have diabetes?" -> RESEARCH or
+  PERSONAL (health question about fasting safety).
+- "How much protein should I eat per day?" -> FAQ.
+- "How has my recovery been this week?" -> PERSONAL."""
 
 
 class RouterClassifier(Chain):

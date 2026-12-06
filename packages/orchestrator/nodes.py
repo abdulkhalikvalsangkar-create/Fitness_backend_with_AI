@@ -260,7 +260,7 @@ def cache_probe(state: ConversationState, session: Session) -> tuple[Conversatio
         return state, None
     if _is_scan_turn(state):
         return state, None
-    if state.route.label is RouteLabel.UNSAFE:
+    if state.route.label in (RouteLabel.UNSAFE, RouteLabel.OFF_TOPIC):
         return state, None
 
     key = _cache_key_for(state)
@@ -348,6 +348,16 @@ def safety_response(state: ConversationState, session: Session) -> ConversationS
     if blocking is None:
         return state
     state.draft.answer_blocks = [templates.safety_block(blocking.kind)]
+    return state
+
+
+def off_topic_response(state: ConversationState, session: Session) -> ConversationState:
+    """Deterministic decline for out-of-scope requests (arch.md 5.3 OFF_TOPIC).
+
+    Never a model call, same reasoning as safety_response: a declined request
+    should not be re-answerable by whatever the main model would have said.
+    """
+    state.draft.answer_blocks = [templates.off_topic_block()]
     return state
 
 

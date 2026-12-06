@@ -42,6 +42,7 @@ BRANCHES: dict[RouteLabel, Node] = {
     RouteLabel.PRODUCT: nodes.product_analyzer,
     RouteLabel.RESTAURANT: nodes.restaurant_analyzer,
     RouteLabel.UNSAFE: nodes.safety_response,
+    RouteLabel.OFF_TOPIC: nodes.off_topic_response,
 }
 
 

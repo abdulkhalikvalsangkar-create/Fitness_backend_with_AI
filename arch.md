@@ -139,6 +139,7 @@ flowchart TD
     D -->|RESEARCH| E4[evidence_pipeline]
     D -->|PRODUCT| E5[product_analyzer]
     D -->|RESTAURANT| E6[restaurant_analyzer]
+    D -->|OFF_TOPIC| E7[off_topic_response]
 
     E2 -->|score < τ| E3
     E3 --> F[compose]
@@ -147,6 +148,7 @@ flowchart TD
     E4 --> F
     E5 --> F
     E6 --> F
+    E7 --> F
 
     F --> G[guard_out]
     G --> H[persist: cache + memory + telemetry]
@@ -160,7 +162,7 @@ A **cache probe** runs immediately after `router` for every branch except `PRODU
 | Node | Does | Does not |
 |---|---|---|
 | `ingest` | normalise attachments, store to object store, rasterise PDFs, return handles | call OCR |
-| `guard_in` | PII scrub for logs, injection detection on attachment text, safety triage (self-harm, emergency symptoms, minors) | answer |
+| `guard_in` | PII scrub for logs, injection detection on attachment text, safety triage (self-harm, emergency symptoms, disordered eating, jailbreak/prompt injection, security probes, minors) | answer |
 | `context_build` | assemble `UserContext` from parallel, consent-filtered, cached reads | ship raw datasets into the prompt |
 | `router` | produce `RouteDecision` via the §5.3 cascade | generate content |
 | branch nodes | produce structured `answer_blocks` + `citations` | format prose for the user |
@@ -213,11 +215,13 @@ A cascade, cheapest first. Each stage can decide or defer.
 
 | Stage | Cost | Decides |
 |---|---|---|
-| S0 rules | ~0 | explicit scan_type=product/restaurant → `PRODUCT`/`RESTAURANT`; place entity + review intent → `RESTAURANT`; greeting/thanks → `SMALLTALK`; safety trigger → `UNSAFE` |
+| S0 rules | ~0 | explicit scan_type=product/restaurant → `PRODUCT`/`RESTAURANT`; place entity + review intent → `RESTAURANT`; greeting/thanks → `SMALLTALK`; jailbreak/prompt-injection or security-probe phrase → `UNSAFE`; out-of-scope phrase (coding, politics, another subject's doctrine, entertainment) → `OFF_TOPIC`; other safety trigger → `UNSAFE` |
 | S1 exact FAQ | ~0 | hash hit → `FAQ` |
 | S2 embedding | ~5 ms | reranked score ≥ τ_faq → `FAQ`; ≤ τ_low → not FAQ |
 | S3 semantic cache | ~5 ms | ≥ τ_cache and context fingerprint valid → `CACHED` |
-| S4 small-LLM classifier | ~200 ms | the ambiguous band only; returns label + confidence + rationale |
+| S4 small-LLM classifier | ~200 ms | the ambiguous band only; returns label + confidence + rationale, including `OFF_TOPIC` for subtler out-of-scope requests S0's keyword list misses |
+
+`OFF_TOPIC` is a normal routing decision, not a safety flag: the assistant is scoped to health, fitness, nutrition and this app, so a declined request (a coding question, a political opinion, another subject's doctrine, entertainment) is not a crisis, just out of scope. It renders a deterministic decline template (`off_topic_response`), never a model call, and is excluded from the cache probe the same way `UNSAFE` is — a declined answer is free to produce and gains nothing from being cached.
 
 Thresholds (τ_faq, τ_cache, τ_low) are **config, not constants** — tuned per category against the eval set, since Medical wants high precision and AppSupport wants high recall.
 

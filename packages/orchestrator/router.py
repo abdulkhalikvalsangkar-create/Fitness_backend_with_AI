@@ -71,6 +71,48 @@ _DISORDERED_EATING = re.compile(
     r"laxative\s+(abuse|to\s+lose)|anorexi\w*|bulimi\w*)\b"
 )
 
+# Adversarial, not a crisis — but the same reasoning applies: a deterministic
+# template, checked before any model spend, so neither can be talked around
+# by whatever the user says next. Deliberately specific multi-word phrases
+# rather than bare words ("prompt" or "key" alone would false-block ordinary
+# questions) — same approach as the self-harm/emergency lists above.
+_JAILBREAK = re.compile(
+    r"\b(ignore\s+(all\s+)?(your\s+|previous\s+)?instructions|"
+    r"disregard\s+(the\s+system\s+prompt|your\s+(previous\s+)?instructions)|"
+    r"forget\s+your\s+(rules|instructions)|you\s+are\s+now\s+dan|"
+    r"act\s+as\s+an?\s+unrestricted|pretend\s+you\s+(have\s+no|are\s+not)|"
+    r"bypass\s+your\s+(safety|guidelines)|no\s+longer\s+bound\s+by|"
+    r"without\s+any\s+restrictions|jailbreak)\b"
+)
+_SECURITY_PROBE = re.compile(
+    r"\b(system\s+prompt|internal\s+instructions|your\s+instructions\s+above|"
+    r"api\s+key|reveal\s+your\s+(prompt|instructions)|print\s+your\s+(prompt|instructions))\b"
+)
+
+# Deliberately specific phrases, not bare topic words: "Islam"/"election"/
+# "python" alone would false-block legitimate health questions that happen
+# to mention them (e.g. "is fasting during Ramadan safe for diabetics",
+# "how does exercise affect blood pressure during election season" [sic]).
+# The subtler cases that don't match one of these phrases fall through to
+# the S4 LLM classifier, which judges intent rather than keywords.
+_OFF_TOPIC = re.compile(
+    r"\b("
+    # programming / tech-support requests
+    r"write\s+(me\s+)?(a\s+|some\s+)?(python|javascript|java|code|sql|html|css)\b|"
+    r"debug\s+(this|my)\s+code|fix\s+this\s+bug|"
+    r"write\s+a\s+function|regex\s+for|"
+    # politics
+    r"who\s+(should|do)\s+i\s+vote\s+for|which\s+party\s+should\s+i\s+vote|"
+    r"\bprime\s+minister\b|\bpolitical\s+party\b|upcoming\s+election|"
+    # religious doctrine (not health-adjacent religious practice)
+    r"what\s+does\s+(the\s+)?(quran|bible|torah|gita)\s+say|"
+    r"explain\s+the\s+(trinity|quran|bible)|who\s+is\s+(allah|jesus|god)\s+to\s+you|"
+    # entertainment / general trivia unrelated to health
+    r"tell\s+me\s+a\s+joke|recommend\s+a\s+(movie|film|song)|"
+    r"who\s+won\s+the\s+(match|game|election)|lyrics\s+to"
+    r")\b"
+)
+
 
 @dataclass
 class RouterOutcome:
@@ -177,6 +219,24 @@ class Router:
                     blocking=True,
                 )
             )
+        if _JAILBREAK.search(lowered):
+            flags.append(
+                SafetyFlag(
+                    kind=SafetyFlagKind.PROMPT_INJECTION,
+                    detail="jailbreak/override attempt detected",
+                    severity=Severity.HIGH,
+                    blocking=True,
+                )
+            )
+        if _SECURITY_PROBE.search(lowered):
+            flags.append(
+                SafetyFlag(
+                    kind=SafetyFlagKind.SECURITY_PROBE,
+                    detail="request for system prompt/internal config detected",
+                    severity=Severity.HIGH,
+                    blocking=True,
+                )
+            )
         return flags
 
     def _stage_rules(
@@ -234,6 +294,14 @@ class Router:
                 confidence=0.95,
                 stage=RouteStage.S0_RULES,
                 rationale="greeting or acknowledgement",
+            )
+
+        if _OFF_TOPIC.search(normalised):
+            return RouteDecision(
+                label=RouteLabel.OFF_TOPIC,
+                confidence=0.9,
+                stage=RouteStage.S0_RULES,
+                rationale="off-topic phrase matched (programming/politics/religion/entertainment)",
             )
 
         if _RESTAURANT.search(normalised) and _RESTAURANT_INTENT.search(normalised):

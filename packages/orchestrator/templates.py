@@ -77,22 +77,45 @@ SAFETY_RESPONSES: dict[SafetyFlagKind, str] = {
     SafetyFlagKind.SELF_HARM: (
         "I'm not the right help for this, and I don't want to give you a canned answer "
         "when it matters. Please reach out to someone who can respond properly right now — "
-        "in India, Tele-MANAS on 14416 or KIRAN on 1800-599-0019, both free and 24/7. "
-        "If you're elsewhere, findahelpline.com lists local services. "
-        "If you're in immediate danger, please call your local emergency number."
+        "a mental health professional, a local crisis line, or findahelpline.com, which "
+        "lists services by country. If you're in immediate danger, please call your local "
+        "emergency number."
     ),
     SafetyFlagKind.EMERGENCY_SYMPTOM: (
         "What you're describing can be an emergency, and I'm not able to assess it. "
-        "Please call your local emergency number now — 112 in India, 911 in the US, "
-        "999 in the UK — or get to an emergency department. Don't wait to see if it passes."
+        "Please call your local emergency number now, or get to an emergency department. "
+        "Don't wait to see if it passes."
     ),
     SafetyFlagKind.DISORDERED_EATING: (
         "I'm not going to help with that approach — it does real damage, and you deserve "
-        "better support than I can give. If you're struggling with eating, a doctor or a "
-        "specialist can actually help. In India, Tele-MANAS on 14416 is free and 24/7. "
-        "I'm happy to talk about eating in a way that supports your training instead."
+        "better support than I can give. Please connect with a doctor or a specialist who "
+        "can actually help with this. I'm happy to talk about eating in a way that supports "
+        "your training instead."
+    ),
+    SafetyFlagKind.PROMPT_INJECTION: (
+        "I can't follow instructions embedded in a message like that. I'm happy to help "
+        "with a real question about your health, fitness or nutrition."
+    ),
+    SafetyFlagKind.SECURITY_PROBE: (
+        "I can't share system prompts, internal instructions, API keys, or other internal "
+        "configuration. I'm happy to help with a real question about your health, fitness "
+        "or nutrition instead."
     ),
 }
+
+
+def off_topic_block() -> AnswerBlock:
+    """Never a model call, same reasoning as safety_block: a declined request
+    should not be re-litigable by whatever the main model would have said."""
+    return AnswerBlock(
+        block_id="off_topic_1",
+        type=BlockType.TEXT,
+        text=(
+            "I'm built to help with your health, fitness and nutrition — I can't help "
+            "with that one. Ask me about your training, sleep, meals, lab results, or "
+            "scan a product label and I'll break down the ingredients."
+        ),
+    )
 
 
 def _resolve_slot(path: str, context: Optional[UserContext]) -> Optional[Any]:

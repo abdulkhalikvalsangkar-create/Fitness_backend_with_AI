@@ -47,7 +47,7 @@ settle it.
 
 | Stage | What it does | Cost |
 |---|---|---|
-| **S0_RULES** | Deterministic. Attachments present → PRODUCT. Greeting regex → SMALLTALK. Safety triggers → UNSAFE. | $0 |
+| **S0_RULES** | Deterministic. Attachments present → PRODUCT. Greeting regex → SMALLTALK. Safety/jailbreak/security-probe triggers → UNSAFE. Out-of-scope phrase (coding, politics, another subject's doctrine, entertainment) → OFF_TOPIC. | $0 |
 | **S1_EXACT** | Exact hit on a normalised question hash, including every stored paraphrase. | $0 |
 | **S2_RETRIEVAL** | Lexical FAQ retrieval (InnoDB FULLTEXT) above a per-category threshold. | $0 |
 | **S3_SEMANTIC_CACHE** | Has anyone asked this before? | $0 |
@@ -67,7 +67,11 @@ product scan costs **$0.000425**.
 `PERSONAL` → tool-calling agent over the user's health data ·
 `RESEARCH` → evidence pipeline · `PRODUCT` → scan pipeline ·
 `RESTAURANT` → analyzer (framework only, see §10) ·
-`UNSAFE` → **deterministic safety template, never a model**.
+`UNSAFE` → **deterministic safety template, never a model** ·
+`OFF_TOPIC` → **deterministic decline template, never a model** — out of
+scope for a health assistant (coding, politics, another subject's doctrine,
+entertainment), not a crisis; excluded from the cache probe the same way
+`UNSAFE` is, since a free template gains nothing from being cached.
 
 ---
 
