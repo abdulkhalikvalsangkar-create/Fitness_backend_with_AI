@@ -156,6 +156,18 @@ def run_turn(state: ConversationState, session: Session) -> ConversationState:
 
 def _flush_trace(state: ConversationState, session: Session) -> None:
     """One trace per turn (arch.md 14). Never allowed to sink the response."""
+    # Dev-only visibility: per-stage latency for this turn, logged regardless
+    # of whether the DB trace write below succeeds.
+    stage_breakdown = " ".join(
+        f"{t.node}={t.duration_ms:.0f}ms" + ("!" if not t.ok else "")
+        for t in state.telemetry.node_timings
+    )
+    logger.info(
+        "turn %s latency: %s total=%.0fms",
+        state.request.turn_id,
+        stage_breakdown,
+        total_latency_ms(state),
+    )
     try:
         TraceRepository(session).record(
             state.request.turn_id,

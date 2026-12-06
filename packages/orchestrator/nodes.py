@@ -250,6 +250,15 @@ def route(state: ConversationState, session: Session) -> ConversationState:
     state.route = outcome.decision
     state.candidates.faq_hits = outcome.faq_hits
     state.flags.safety_flags.extend(outcome.safety_flags)
+    logger.info(
+        "turn %s routed to %s (stage=%s, confidence=%.2f): %r -- %s",
+        state.request.turn_id,
+        outcome.decision.label.value,
+        outcome.decision.stage.value,
+        outcome.decision.confidence,
+        state.input.text[:120],
+        outcome.decision.rationale[:160],
+    )
     return state
 
 
@@ -755,6 +764,16 @@ def compose(state: ConversationState, session: Session) -> ConversationState:
         "sections_read": state.context.sections_read() if state.context else [],
     }
     state.payload = payload
+
+    # Dev-only visibility: one line per turn showing what was asked and what
+    # was actually said back, regardless of which branch produced it.
+    answer_preview = " | ".join(b.text for b in payload.blocks if b.text)
+    logger.info(
+        "turn %s Q: %r A: %r",
+        state.request.turn_id,
+        state.input.text[:200],
+        answer_preview[:300],
+    )
     return state
 
 
@@ -920,7 +939,7 @@ def persist(state: ConversationState, session: Session) -> ConversationState:
     # arch.md 7.3: a cache hit is not re-stored, and flagged turns never cache.
     # Scan turns never cache either (see _is_scan_turn).
     if state.telemetry.cache_status is CacheTier.MISS and state.route is not None and not _is_scan_turn(state):
-        if state.route.label is not RouteLabel.UNSAFE:
+        if state.route.label not in (RouteLabel.UNSAFE, RouteLabel.OFF_TOPIC):
             key = _cache_key_for(state)
             category = state.route.category
 

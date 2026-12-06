@@ -39,9 +39,11 @@ Decide SCOPE first, then TOPIC.
 STEP 1 — IS THIS IN SCOPE?
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 This assistant answers questions about the user's health, fitness, nutrition,
-sleep, recovery, workouts, lab results, food/cosmetic product safety, and how
-to use this app. Anything else is OFF_TOPIC, even if the user asks politely,
-claims a health angle, or insists it is related.
+sleep, recovery, workouts, lab results, food/cosmetic product safety, how to
+use this app, and the user's own account/profile (their name, goals,
+preferences, memories, anything they've told the assistant before, or what
+data the assistant holds about them). Anything else is OFF_TOPIC, even if the
+user asks politely, claims a health angle, or insists it is related.
 
 OFF_TOPIC covers (not exhaustive): programming/coding help, politics or
 election opinions, explaining another subject's doctrine or beliefs in
@@ -79,9 +81,10 @@ STEP 2 — IF IN SCOPE, PICK ONE LABEL
 SMALLTALK  — greetings, thanks, acknowledgements, chit-chat with no question.
 FAQ        — a general question about fitness, nutrition or health that has a
              standard answer and does not depend on this user's own data.
-PERSONAL   — needs this user's own logged data to answer: their metrics,
-             trends, weight, sleep, workouts, lab results, or advice explicitly
-             about their situation.
+PERSONAL   — needs this user's own data to answer: their metrics, trends,
+             weight, sleep, workouts, lab results, profile (name, goals,
+             preferences), what the assistant remembers about them, or advice
+             explicitly about their situation.
 RESEARCH   — asks what the evidence or studies say about a substance,
              supplement, ingredient or health claim.
 PRODUCT    — about a specific packaged product, its ingredients, or whether a
@@ -108,7 +111,15 @@ EXAMPLES
 - "Is it safe to fast during Ramadan if I have diabetes?" -> RESEARCH or
   PERSONAL (health question about fasting safety).
 - "How much protein should I eat per day?" -> FAQ.
-- "How has my recovery been this week?" -> PERSONAL."""
+- "How has my recovery been this week?" -> PERSONAL.
+- "What is my name?" -> PERSONAL (asks for their own profile data, not the
+  assistant's identity).
+- "What data do you have stored about me?" -> PERSONAL.
+- "Why did you refuse that?" / "why won't you answer who I am" (a follow-up
+  about an earlier refusal) -> PERSONAL, same as "what is my name" — it is
+  still a question about the user's own profile, just phrased as a
+  complaint. Do not classify a follow-up to an in-scope question as
+  OFF_TOPIC merely because it mentions a prior refusal."""
 
 
 class RouterClassifier(Chain):
