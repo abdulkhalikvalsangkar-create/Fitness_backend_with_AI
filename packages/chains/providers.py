@@ -410,6 +410,15 @@ def complete(
                     "temperature": temperature,
                     "max_tokens": provider_budget,
                 }
+                if provider_model in _REASONING_MODELS:
+                    # DeepSeek-specific: https://api-docs.deepseek.com/guides/thinking_mode/
+                    # Without this, hidden reasoning tokens share the completion
+                    # budget with the visible reply — the reason _budget_for
+                    # exists at all, and the cause of the 20s budget-exhaustion
+                    # retries seen on claim verification and product-scan
+                    # explanations. Scoped to this model set, so it never reaches
+                    # OpenAI/HuggingFace, which have no such field.
+                    kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
                 if response_format is not None:
                     kwargs["response_format"] = response_format
                 if tools:
