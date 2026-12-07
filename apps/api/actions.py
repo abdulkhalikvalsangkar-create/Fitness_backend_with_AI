@@ -640,6 +640,7 @@ def handle_upload(body: dict, principal: Principal, session: Session) -> dict[st
                 declared_mime=declared or sniffed_mime,
                 kind="upload",
             )
+            upload_started = time.perf_counter()
 
             try:
                 from packages.product.documents import extract_document
@@ -647,7 +648,9 @@ def handle_upload(body: dict, principal: Principal, session: Session) -> dict[st
                 # A repeat upload of the same file reuses the text already kept
                 # for it instead of reading it again.
                 previous = store.get_extracted_text(blob.blob_id, principal.user_id) if blob.deduplicated else None
+                extract_started = time.perf_counter()
                 extraction = extract_document(raw, session) if not previous else None
+                extract_ms = (time.perf_counter() - extract_started) * 1000
                 if previous:
                     extracted_text = previous
                     extraction_status = "ok"
@@ -655,17 +658,36 @@ def handle_upload(body: dict, principal: Principal, session: Session) -> dict[st
                     extraction_status = extraction.status
                     extraction_error = extraction.error
 
+                logger.info(
+                    "upload: blob=%s bytes=%d dedup=%s extract=%.0fms status=%s error=%r chars=%d",
+                    blob.blob_id,
+                    len(raw),
+                    blob.deduplicated,
+                    extract_ms,
+                    extraction_status,
+                    extraction_error,
+                    len(extracted_text or (extraction.text if extraction else "") or ""),
+                )
+
                 if extraction is not None and extraction.ok:
                     extracted_text = extraction.text
 
                     try:
                         from packages.chains.document_summary import DocumentSummaryChain
 
+                        summarise_started = time.perf_counter()
                         summary = DocumentSummaryChain().summarise(extraction.text)
+                        summarise_ms = (time.perf_counter() - summarise_started) * 1000
                         if summary is not None:
                             if summary.cleaned_text.strip():
                                 extracted_text = summary.cleaned_text
                             document_response = summary.response or None
+                        logger.info(
+                            "upload: blob=%s summarise=%.0fms response=%r",
+                            blob.blob_id,
+                            summarise_ms,
+                            (document_response or "")[:300],
+                        )
                     except Exception:
                         logger.exception(
                             "document summary failed for uploaded blob %s", blob.blob_id
@@ -675,6 +697,12 @@ def handle_upload(body: dict, principal: Principal, session: Session) -> dict[st
             except Exception:
                 logger.exception("ocr extraction failed for uploaded blob %s", blob.blob_id)
                 extraction_status, extraction_error = "failed", "the document could not be processed"
+
+            logger.info(
+                "upload: blob=%s total=%.0fms",
+                blob.blob_id,
+                (time.perf_counter() - upload_started) * 1000,
+            )
         except ValueError as exc:
             # One bad attachment must not sink the others.
             errors.append({"index": index, "error": str(exc)})

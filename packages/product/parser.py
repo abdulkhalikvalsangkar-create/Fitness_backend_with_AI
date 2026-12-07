@@ -92,7 +92,19 @@ def _split_top_level(text: str) -> list[str]:
 
     "CI 77491 (Iron Oxides, Titanium Dioxide), Aqua" must yield two tokens, not
     three — the inner comma belongs to the parenthetical.
+
+    A bare newline is ambiguous: most OCR'd panels are comma-separated prose
+    that happens to wrap across printed lines ("Glycerin,Alpha\nArbutin" is
+    one ingredient, "Alpha Arbutin", wrapped mid-name — splitting on that
+    newline silently shreds it into two unresolvable fragments). But a few
+    panels genuinely list one ingredient per line with no commas at all, where
+    the newline IS the real separator. Telling these apart: if the panel has
+    any comma at all, commas are doing the real separating and every newline
+    is just line-wrap noise, folded back into a space; only a panel with no
+    commas anywhere falls back to splitting on newlines too.
     """
+    separators = _SEPARATORS if "," not in text else _SEPARATORS.replace("\n", "")
+
     parts: list[str] = []
     buffer: list[str] = []
     depth = 0
@@ -104,9 +116,12 @@ def _split_top_level(text: str) -> list[str]:
         elif char in ")]}":
             depth = max(0, depth - 1)
             buffer.append(char)
-        elif char in _SEPARATORS and depth == 0:
+        elif char in separators and depth == 0:
             parts.append("".join(buffer))
             buffer = []
+        elif char == "\n" and depth == 0:
+            # Not a separator here (comma is) — a line-wrap, not a boundary.
+            buffer.append(" ")
         else:
             buffer.append(char)
 

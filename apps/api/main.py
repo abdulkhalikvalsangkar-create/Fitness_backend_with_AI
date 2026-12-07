@@ -346,7 +346,20 @@ async def unified_endpoint(request: Request) -> JSONResponse:
         else:
             principal = authenticate(request, body)
             enforce_rate_limit(request, principal, session)
+
+        # The outer request-level log line only has method/path/status, which
+        # is always "POST /" for every action on this single-endpoint design —
+        # it cannot tell an upload apart from a chat turn. This is the one
+        # place that can, so a slow or failing request can be matched to the
+        # action that actually caused it.
+        handler_started = time.perf_counter()
         result = handler(body, principal, session)
+        logger.info(
+            "action %s [%s] handled in %.0fms",
+            action_name,
+            request_id,
+            (time.perf_counter() - handler_started) * 1000,
+        )
 
     return JSONResponse(
         content={"success": True, "request_id": request_id, **result},
