@@ -122,6 +122,7 @@ class ProductAnalyzer:
         if not images and not barcode:
             analysis.unidentified_reason = ProductUnidentifiedReason.UNREADABLE
             trace.notes.append("no images supplied")
+            self._log_trace(trace)
             return analysis, trace
 
         identity, ingredients_text, resolved_class = self._identify(
@@ -132,8 +133,21 @@ class ProductAnalyzer:
         analysis.identity = identity
         analysis.identified_via = trace.identified_via
 
+        logger.info(
+            "scan input: images=%d barcode=%r label_scan=%s identified_via=%s "
+            "identity=%r raw_text_chars=%d raw_text=%r",
+            len(images),
+            barcode,
+            label_scan,
+            trace.identified_via,
+            (identity.name if identity else None),
+            len(ingredients_text or ""),
+            (ingredients_text or "")[:1500],
+        )
+
         if not ingredients_text:
             analysis.unidentified_reason = self._failure_reason(identity, trace)
+            self._log_trace(trace)
             return analysis, trace
 
         # -- parse ---------------------------------------------------------
@@ -142,15 +156,40 @@ class ProductAnalyzer:
         parsed: ParsedPanel = parse_panel(panel_text, had_header=had_header)
         trace.parse_ms = round((time.perf_counter() - started) * 1000, 2)
 
+        logger.info(
+            "scan panel: had_header=%s panel_chars=%d panel_text=%r token_count=%d tokens=%r",
+            had_header,
+            len(panel_text),
+            panel_text[:1500],
+            len(parsed.tokens),
+            [t.text for t in parsed.tokens],
+        )
+
         if not parsed.tokens:
             analysis.unidentified_reason = self._failure_reason(identity, trace)
             trace.notes.append("panel produced no usable tokens")
+            self._log_trace(trace)
             return analysis, trace
 
         # -- resolve -------------------------------------------------------
         started = time.perf_counter()
         analysis.ingredients = self.resolver.resolve_panel(parsed.tokens)
         trace.resolve_ms = round((time.perf_counter() - started) * 1000, 2)
+
+        logger.info(
+            "scan resolve: %d/%d resolved -- %s",
+            sum(1 for i in analysis.ingredients if i.resolved),
+            len(analysis.ingredients),
+            [
+                {
+                    "raw": i.raw_token,
+                    "resolved_to": i.display_name,
+                    "method": str(i.resolution_method.value),
+                    "chemical_id": i.chemical_id,
+                }
+                for i in analysis.ingredients
+            ],
+        )
 
         # -- assess --------------------------------------------------------
         started = time.perf_counter()
@@ -164,6 +203,14 @@ class ProductAnalyzer:
         analysis.verdict = assessment.verdict
         analysis.verdict_reason = assessment.verdict_reason
         trace.rules_ms = round((time.perf_counter() - started) * 1000, 2)
+
+        logger.info(
+            "scan verdict: %s (%s) hazards=%s personal_flags=%d",
+            str(analysis.verdict.value),
+            analysis.verdict_reason,
+            {h.chemical_id: str(h.hazard_level.value) for h in analysis.hazards},
+            len(analysis.personal_flags),
+        )
 
         # -- unknowns become jobs, not a blocked turn (arch.md 8.4) --------
         unresolved = [i for i in analysis.ingredients if not i.resolved]
@@ -183,7 +230,27 @@ class ProductAnalyzer:
         from packages.config import get_settings
 
         analysis.kb_version = get_settings().kb_version
+        self._log_trace(trace)
         return analysis, trace
+
+    @staticmethod
+    def _log_trace(trace: "AnalysisTrace") -> None:
+        logger.info(
+            "scan trace: barcode=%.0fms identify=%.0fms ocr=%.0fms parse=%.0fms "
+            "resolve=%.0fms rules=%.0fms total=%.0fms external_calls=%d "
+            "ocr_cache_hits=%d identified_via=%s notes=%s",
+            trace.barcode_ms,
+            trace.identify_ms,
+            trace.ocr_ms,
+            trace.parse_ms,
+            trace.resolve_ms,
+            trace.rules_ms,
+            trace.total_ms,
+            trace.external_calls,
+            trace.ocr_cache_hits,
+            trace.identified_via,
+            trace.notes,
+        )
 
     # -- identification ---------------------------------------------------
 

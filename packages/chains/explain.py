@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from typing import Annotated, Optional
 
 from pydantic import BaseModel, Field
@@ -96,15 +97,30 @@ class ProductExplainer(Chain):
             return None
 
         payload = self._findings_payload(analysis)
+        logger.info("explain input: %s", json.dumps(payload)[:2000])
+
+        started = time.perf_counter()
         result = self.run_structured(
             "Findings:\n" + json.dumps(payload, indent=2), ProductExplanation
         )
+        elapsed_ms = (time.perf_counter() - started) * 1000
 
         if not result.ok or result.value is None:
-            logger.info("product explanation unavailable (%s)", result.error)
+            logger.info(
+                "explain output: FAILED in %.0fms (%s)", elapsed_ms, result.error
+            )
             return None
 
-        return self._strip_hallucinated(result.value, analysis)
+        cleaned = self._strip_hallucinated(result.value, analysis)
+        logger.info(
+            "explain output: %.0fms overall=%r pros=%s cons=%s notes=%d",
+            elapsed_ms,
+            cleaned.overall[:300],
+            cleaned.pros,
+            cleaned.cons,
+            len(cleaned.ingredient_notes),
+        )
+        return cleaned
 
     def _findings_payload(self, analysis: ProductAnalysis) -> dict:
         hazards = {h.chemical_id: h for h in analysis.hazards}

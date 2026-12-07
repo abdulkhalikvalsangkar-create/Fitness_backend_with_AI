@@ -15,6 +15,7 @@ import hashlib
 import logging
 import os
 import re
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
@@ -150,18 +151,36 @@ class OcrService:
             cached = self._cached(sha)
             if cached is not None:
                 logger.debug("ocr cache hit for %s", sha[:12])
+                logger.info(
+                    "ocr: image=%s bytes=%d cached=True chars=%d text=%r",
+                    sha[:12], len(raw), len(cached.text), cached.text[:800],
+                )
                 return cached
 
         if not self.api_url:
             return OcrResult(image_sha256=sha, error="OCR_API_URL is not configured")
 
+        started = time.perf_counter()
         try:
             result = self._call_service(raw, sha)
         except FetchError as exc:
+            elapsed_ms = (time.perf_counter() - started) * 1000
             # A failed OCR is not cached: the next attempt should retry rather
             # than inherit a transient upstream outage (arch.md 7.3).
             logger.warning("ocr request failed for %s: %s", sha[:12], exc)
+            logger.info(
+                "ocr: image=%s bytes=%d cached=False elapsed=%.0fms error=%r",
+                sha[:12], len(raw), elapsed_ms, str(exc),
+            )
             return OcrResult(image_sha256=sha, error=str(exc))
+
+        elapsed_ms = (time.perf_counter() - started) * 1000
+        logger.info(
+            "ocr: image=%s bytes=%d cached=False elapsed=%.0fms engine=%s "
+            "confidence=%s chars=%d text=%r",
+            sha[:12], len(raw), elapsed_ms, result.engine, result.confidence,
+            len(result.text), result.text[:800],
+        )
 
         if result.ok:
             self._store(sha, result)
@@ -209,7 +228,18 @@ class OcrService:
         return OcrResult(text=str(payload)[: self.max_chars], engine="ocr-api", image_sha256=sha)
 
     def read_many(self, images: list[bytes]) -> list[OcrResult]:
-        return [self.read(raw) for raw in images]
+        started = time.perf_counter()
+        results = [self.read(raw) for raw in images]
+        logger.info(
+            "ocr: read_many %d image(s) in %.0fms total (sequential) -- %s",
+            len(images),
+            (time.perf_counter() - started) * 1000,
+            [
+                {"image": r.image_sha256[:8], "cached": r.cached, "ok": r.ok, "chars": len(r.text)}
+                for r in results
+            ],
+        )
+        return results
 
 
 def stitch(results: list[OcrResult]) -> str:
