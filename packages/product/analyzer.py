@@ -58,6 +58,7 @@ class AnalysisTrace:
     barcode_ms: float = 0.0
     identify_ms: float = 0.0
     ocr_ms: float = 0.0
+    cleanup_ms: float = 0.0
     parse_ms: float = 0.0
     resolve_ms: float = 0.0
     rules_ms: float = 0.0
@@ -69,7 +70,7 @@ class AnalysisTrace:
     @property
     def total_ms(self) -> float:
         return round(
-            self.barcode_ms + self.identify_ms + self.ocr_ms
+            self.barcode_ms + self.identify_ms + self.ocr_ms + self.cleanup_ms
             + self.parse_ms + self.resolve_ms + self.rules_ms,
             2,
         )
@@ -149,6 +150,25 @@ class ProductAnalyzer:
             analysis.unidentified_reason = self._failure_reason(identity, trace, label_scan=label_scan)
             self._log_trace(trace)
             return analysis, trace
+
+        # -- cleanup ---------------------------------------------------------
+        # Runs on both sources alike: OCR picks up whatever else was in frame,
+        # and a database record's ingredients_text is sometimes copied
+        # verbatim from a source that included extra prose too. Best-effort —
+        # the parser below runs on the original text unchanged if this fails.
+        started = time.perf_counter()
+        from packages.chains.ingredient_cleanup import IngredientTextCleaner
+        from packages.chains.providers import is_configured as _llm_configured
+
+        if _llm_configured():
+            cleaned = IngredientTextCleaner().clean(ingredients_text)
+            trace.cleanup_ms = round((time.perf_counter() - started) * 1000, 2)
+            if cleaned and cleaned != ingredients_text:
+                logger.info(
+                    "scan cleanup: before_chars=%d after_chars=%d before=%r after=%r",
+                    len(ingredients_text), len(cleaned), ingredients_text[:800], cleaned[:800],
+                )
+                ingredients_text = cleaned
 
         # -- parse ---------------------------------------------------------
         started = time.perf_counter()
@@ -236,12 +256,13 @@ class ProductAnalyzer:
     @staticmethod
     def _log_trace(trace: "AnalysisTrace") -> None:
         logger.info(
-            "scan trace: barcode=%.0fms identify=%.0fms ocr=%.0fms parse=%.0fms "
-            "resolve=%.0fms rules=%.0fms total=%.0fms external_calls=%d "
+            "scan trace: barcode=%.0fms identify=%.0fms ocr=%.0fms cleanup=%.0fms "
+            "parse=%.0fms resolve=%.0fms rules=%.0fms total=%.0fms external_calls=%d "
             "ocr_cache_hits=%d identified_via=%s notes=%s",
             trace.barcode_ms,
             trace.identify_ms,
             trace.ocr_ms,
+            trace.cleanup_ms,
             trace.parse_ms,
             trace.resolve_ms,
             trace.rules_ms,

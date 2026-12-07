@@ -260,9 +260,16 @@ def clean_token(raw: str) -> Optional[tuple[str, list[str], Optional[str]]]:
         return None
     if _NOISE.match(text):
         return None
-    # A token that is all digits is a colour index number without its "CI"
-    # prefix, or OCR noise. Neither resolves on its own.
-    if text.replace(" ", "").isdigit():
+    # A token that is all digits is usually noise — except a bare 3-4 digit
+    # additive code. Indian/EU labels very often print the INS number with no
+    # "E" letter at all ("Acidity Regulator (330, 331(iii))", "Preservative
+    # (211)" rather than "(E330)"/"(E211)") — numerically the same system,
+    # just missing the prefix. The resolver's extract_identifiers() treats a
+    # bare 3-4 digit token as a candidate E-number. A 5+ digit bare number is
+    # a colour index number without its "CI" prefix, and 1-2 digits is not a
+    # real additive code — both stay discarded as noise.
+    digits_only = text.replace(" ", "")
+    if digits_only.isdigit() and not 3 <= len(digits_only) <= 4:
         return None
     # Panels do not have 12-word ingredients; this is a sentence that leaked in.
     if len(text.split()) > 12:

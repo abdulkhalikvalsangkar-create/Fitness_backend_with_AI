@@ -315,22 +315,91 @@ def capture_profile(ctx: JobContext) -> dict[str, Any]:
 @handler(JobType.CHEMICAL_RESEARCH)
 def research_chemical(ctx: JobContext) -> dict[str, Any]:
     """arch.md 8.4: an unknown ingredient enqueues here rather than blocking
-    the scan. The dossier is ingested as `draft`, then may be explicitly
-    published according to the admin review-control setting."""
+    the scan.
+
+    Two stages, both gated by an LLM confirming the token is actually a real
+    ingredient/chemical/additive before anything touches PubChem or the
+    shared KB:
+
+      1. PubChem via ChemicalEtl (unchanged) — a real dossier when PubChem
+         has the compound.
+      2. A minimal "identified" record when PubChem has nothing (common for
+         bare category/bulk terms like "natural flavouring") — no hazard
+         assertions are written, so the rules engine reports UNKNOWN rather
+         than a verdict nobody actually assessed.
+
+    Either way the dossier lands as `draft`, then may be explicitly published
+    according to the admin review-control setting, same as before.
+    """
+    from packages.chains.ingredient_verify import IngredientVerifier
+    from packages.chains.providers import is_configured
     from packages.etl.chemical import ChemicalEtl
+    from packages.storage.repositories.chemicals import ChemicalRepository
 
     token = ctx.require("token")
-    etl = ChemicalEtl(ctx.session)
-    outcome = etl.ingest(str(token), with_evidence=True)
-
-    if not outcome.ok:
-        # Not raised: "PubChem does not know this ingredient" is a legitimate
-        # result, not a failure to retry three times.
-        return {"token": token, "status": "not_found", "reason": outcome.error}
-
     review_mode = (
         AdminSettingRepository(ctx.session).get("review_status_control_of_product") or "manual"
     ).strip().lower()
+
+    verdict = IngredientVerifier().verify(str(token)) if is_configured() else None
+    if verdict is None:
+        # Provider unavailable or the call failed outright — this is not a
+        # judgement that the token isn't an ingredient, so the job's own
+        # retry/backoff should try again later rather than silently dropping
+        # it for good.
+        raise RuntimeError(f"ingredient verification unavailable for {token!r}")
+
+    if not verdict.is_ingredient:
+        return {
+            "token": token,
+            "status": "rejected",
+            "reason": verdict.reason or "not a recognised ingredient",
+        }
+
+    canonical = verdict.canonical_name.strip() or str(token)
+    etl = ChemicalEtl(ctx.session)
+    outcome = etl.ingest(canonical, with_evidence=True)
+
+    if not outcome.ok:
+        if not outcome.chemical_id:
+            # Not even a usable id could be derived from the name — nothing
+            # to write.
+            return {"token": token, "status": "not_found", "reason": outcome.error}
+
+        # PubChem has no single-compound match. The LLM already confirmed
+        # this names a real ingredient, so it's still worth marking
+        # "identified" for next time rather than leaving it unresolved
+        # forever — written with no hazard assertions at all, which is what
+        # makes the rules engine report hazard_level UNKNOWN instead of
+        # inventing a verdict nobody actually assessed.
+        chemicals = ChemicalRepository(ctx.session)
+        chemicals.upsert_chemical(
+            chemical_id=outcome.chemical_id,
+            display_name=canonical.title(),
+            review_status="draft",
+        )
+        chemicals.add_synonym(outcome.chemical_id, canonical, kind="synonym")
+        if canonical.lower() != str(token).lower():
+            chemicals.add_synonym(outcome.chemical_id, str(token), kind="synonym")
+
+        published_automatically = False
+        if review_mode == "automatic":
+            published_automatically = etl.review(
+                outcome.chemical_id, reviewer="auto", mode="automatic"
+            )
+
+        return {
+            "token": token,
+            "status": "published" if published_automatically else "drafted",
+            "chemical_id": outcome.chemical_id,
+            "created": True,
+            "source": "llm_verified_no_pubchem_match",
+            "hazard_level": "unknown",
+            "review_required": not published_automatically,
+            "review_status_control": review_mode,
+            "reviewed_by": "auto" if published_automatically else None,
+        }
+
     published_automatically = False
     if review_mode == "automatic":
         published_automatically = etl.review(

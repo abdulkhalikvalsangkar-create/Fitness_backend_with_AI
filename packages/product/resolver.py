@@ -36,6 +36,10 @@ logger = logging.getLogger(__name__)
 _CAS = re.compile(r"\b(\d{2,7})-(\d{2})-(\d)\b")
 _EC = re.compile(r"\b(\d{3})-(\d{3})-(\d)\b")
 _E_NUMBER = re.compile(r"\b[eE]\s?(\d{3}[a-z]?)\b")
+# Indian/EU labels very often print the bare INS number with no "E" letter at
+# all ("Preservative (211)", "Acidity Regulator (330)" rather than "(E211)"/
+# "(E330)") — numerically the same system, just missing the prefix.
+_BARE_INS_NUMBER = re.compile(r"\b(\d{3,4})\b")
 _CI_NUMBER = re.compile(r"\bC\.?I\.?\s?(\d{5})\b", re.IGNORECASE)
 
 # What OCR actually confuses on a printed ingredient panel. Applied as
@@ -86,6 +90,13 @@ def extract_identifiers(text: str) -> dict[str, str]:
     e_match = _E_NUMBER.search(text)
     if e_match:
         found["e_number"] = "E" + e_match.group(1).upper()
+    elif "cas" not in found and "ec" not in found:
+        # Only tried when nothing more specific (an explicit E-number, CAS or
+        # EC) already matched, so a hyphenated EC/CAS string's own digit
+        # groups are never misread as a bare E-number.
+        bare_match = _BARE_INS_NUMBER.search(text)
+        if bare_match:
+            found["e_number"] = "E" + bare_match.group(1)
 
     ci_match = _CI_NUMBER.search(text)
     if ci_match:
