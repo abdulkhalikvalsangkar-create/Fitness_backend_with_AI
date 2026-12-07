@@ -100,6 +100,21 @@ Read this section first — it's the reason this file exists.
     the same way an unlisted barcode already returned `"unlisted_product"`.
     Treat it the same way: prompt the user to switch to a label photo. See
     §4.2.
+13. **(2026-12-07) Two things worth checking on this app's own side, found
+    while testing #12 live:**
+    - The retry screen for a failed product scan looked the same regardless
+      of `reason` ("Couldn't read that clearly, hold the phone steady...")
+      — that's the `unreadable` copy, and it needs a branch for the new
+      `barcode_not_found` value (and ideally the other two) instead of one
+      fixed message for every case. Full table and copy in §5's new
+      `product_unidentified` section.
+    - A "Photo couldn't be used — image too large or an unsupported format"
+      error appeared with **no matching request anywhere in the server
+      log** — meaning that check is almost certainly running client-side,
+      before the file is sent. Worth confirming it's checking against the
+      real limits (8 MB, and that `image/heic` is on the accepted list —
+      iPhones shoot HEIC by default) rather than a stricter or different
+      rule baked into the app. See §4.3.
 
 ---
 
@@ -498,7 +513,10 @@ is one of:
   decoded from the photo at all (wrong angle, front of pack, no barcode in
   frame). `product.barcode` is `null`. **Not** the same claim as
   `unlisted_product` — no barcode was ever read, so don't show the barcode
-  back to the user.
+  back to the user. Recommended copy (what the server's own text says, if
+  this block's `text` field is shown rather than app-authored copy): *"The
+  barcode is not found in the database. Please upload a photo of the
+  ingredient label and I'll analyse it directly."*
 - `non_retail_symbol` — the code read is not a retail product barcode (a QR
   code or internal/logistics symbol).
 - `unreadable` — no barcode and (in a `label_scan` call) OCR found nothing
@@ -643,6 +661,26 @@ Then reference the handle in a later turn:
 { "action": "chat", "message": "what does my report say about my sugar levels?",
   "attachments": [{ "attachment_id": "5095aa07...", "mime_type": "image/jpeg" }] }
 ```
+
+Same limits as `scan` (§4.2), because both go through the same multipart
+parsing in `main.py`: **max 8 MB per file, 5 files per request**, accepted
+MIME types `image/jpeg`, `image/png`, `image/webp`, `image/heic`,
+`application/pdf`. Over either limit is a `413` with the exact reason in
+`error` (e.g. `"'photo.jpg' is 9437184 bytes; the limit is 8388608"` — both
+numbers are always bytes, 8388608 = 8 MB) — this `413` has a real
+`request_id` and a line in the server's own request log, so if the app ever
+needs to confirm whether the backend actually saw and rejected a file versus
+never receiving it at all, that's the thing to check.
+
+**(2026-12-07) A user-reported "Photo couldn't be used — image too large or
+an unsupported format" never showed up in the backend logs for that session**
+— no request, no `413`, nothing, at the timestamp it happened. That means
+this check is almost certainly running client-side, before the file is even
+sent, which is fine in principle (fail fast, save the upload) — but worth
+double-checking this app's local size/format check is reading the *real*
+limits above (8 MB, and specifically that `image/heic` is allowed — iPhones
+default to shooting HEIC, and a client check that doesn't recognise it would
+block a perfectly valid photo before it ever reaches the server).
 
 ---
 
@@ -1476,6 +1514,28 @@ route produced it.
 | `safety_notice` | `text`, `data.kind` | prominent notice — see below |
 | `action_prompt` | `data.flags[]` | call-to-action / highlighted list |
 | `pros_cons` | `data.pros[]`, `data.cons[]` | Pros/Cons card (see below) |
+
+### `product_unidentified` retry prompt — check this reads `data.reason` (added 2026-12-07)
+
+If this app renders a fixed "retry prompt" component here instead of falling
+back to the block's `text`, make sure its copy/buttons are keyed by
+**`data.reason`**, not just shown once for every "product not found" case —
+`data.reason` now has 4 distinct values, each wanting a different message and
+a different next step (full detail, including exact copy, in §4.2):
+
+| `data.reason` | what happened | `data.action` |
+|---|---|---|
+| `unreadable` | no barcode, and (label-photo call) OCR found nothing usable | `retake_photo` |
+| `non_retail_symbol` | the code read isn't a retail barcode (QR/logistics symbol) | `photograph_ingredient_panel` |
+| `unlisted_product` | a barcode **was** read, just not in any database | `photograph_ingredient_panel` |
+| `barcode_not_found` | **(new)** no barcode decoded from the photo at all | `photograph_ingredient_panel` |
+
+If this screen currently shows the same "Couldn't read that clearly, hold
+the phone steady..." copy for all four, that's the `unreadable` text being
+shown for everything — `barcode_not_found` specifically should read "The
+barcode is not found in the database. Please upload a photo of the
+ingredient label and I'll analyse it directly." instead (§4.2 has the other
+three's recommended copy too).
 
 ### `explain_1` — the "why" block (added 2026-11-18)
 
