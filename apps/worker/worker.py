@@ -21,6 +21,7 @@ import socket
 import sys
 import time
 import traceback
+from logging.handlers import RotatingFileHandler
 from typing import Optional
 
 # Allow `python apps/worker/worker.py` as well as `-m`.
@@ -198,10 +199,32 @@ def main() -> int:
     args = parser.parse_args()
 
     settings = get_settings()
+
+    # A cron wrapper's own stdout/stderr capture is just as unreliable as
+    # Passenger's (see apps/api/main.py's identical setup) — the cron
+    # command's `>> worker.log 2>&1` redirection is not trusted to actually
+    # produce a file by itself; this writes it explicitly instead.
+    log_handlers: list[logging.Handler] = [logging.StreamHandler()]
+    try:
+        settings.worker_log_file.parent.mkdir(parents=True, exist_ok=True)
+        log_handlers.append(
+            RotatingFileHandler(settings.worker_log_file, maxBytes=5_000_000, backupCount=3)
+        )
+    except OSError:
+        pass
+
     logging.basicConfig(
         level=getattr(logging, settings.log_level.upper(), logging.INFO),
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        handlers=log_handlers,
+        # Without this, basicConfig() is a silent no-op whenever the root
+        # logger already has a handler attached — which happens the moment
+        # any import before this line makes a bare logging call (several
+        # dependencies do). Same fix as apps/api/main.py's app.log, for the
+        # same reason.
+        force=True,
     )
+    logger.info("logging to %s", settings.worker_log_file)
 
     problems = settings.validate()
     if any("DB_" in p for p in problems):

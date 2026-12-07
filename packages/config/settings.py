@@ -404,6 +404,13 @@ class Settings:
     log_file: Path = field(
         default_factory=lambda: Path(_env("LOG_FILE", str(ROOT / "var" / "logs" / "app.log")))
     )
+    # Same reasoning, for the cron-invoked job worker (apps/worker/worker.py):
+    # a cron wrapper's own stdout/stderr capture is just as unreliable as
+    # Passenger's, so the worker writes here explicitly rather than trusting
+    # the cron command's `>> ... 2>&1` redirection to actually produce a file.
+    worker_log_file: Path = field(
+        default_factory=lambda: Path(_env("WORKER_LOG_FILE", str(ROOT / "var" / "logs" / "worker.log")))
+    )
     root: Path = ROOT
 
     # Bumping either invalidates every cache entry that used them (arch.md 7.2).
