@@ -146,7 +146,7 @@ class ProductAnalyzer:
         )
 
         if not ingredients_text:
-            analysis.unidentified_reason = self._failure_reason(identity, trace)
+            analysis.unidentified_reason = self._failure_reason(identity, trace, label_scan=label_scan)
             self._log_trace(trace)
             return analysis, trace
 
@@ -166,7 +166,7 @@ class ProductAnalyzer:
         )
 
         if not parsed.tokens:
-            analysis.unidentified_reason = self._failure_reason(identity, trace)
+            analysis.unidentified_reason = self._failure_reason(identity, trace, label_scan=label_scan)
             trace.notes.append("panel produced no usable tokens")
             self._log_trace(trace)
             return analysis, trace
@@ -359,10 +359,17 @@ class ProductAnalyzer:
         elif scan.saw_non_retail_symbol:
             trace.notes.append(f"non-retail symbol(s): {', '.join(scan.rejected_symbols)}")
 
-        # 3. OCR — when the database gave us no panel, unless a barcode was read
-        #    (see above). No barcode (a label photo) and label_scan both read it.
-        if not ingredients_text.strip() and scan.found and not label_scan:
-            trace.notes.append("barcode read but product has no ingredient list on record; OCR skipped")
+        # 3. OCR — only for a deliberate label photo (label_scan=True). A
+        #    barcode-mode scan stays barcode-only: if the photo doesn't
+        #    decode to a barcode at all, or the database has no panel for
+        #    the one that does, OCR-ing whatever else is in frame (the
+        #    front of the pack, marketing copy, a barcode digit string)
+        #    produces nonsense ingredients instead of a clean "not found".
+        if not ingredients_text.strip() and not label_scan:
+            if scan.found:
+                trace.notes.append("barcode read but product has no ingredient list on record; OCR skipped")
+            else:
+                trace.notes.append("no barcode decoded from the photo; barcode-only scan, OCR skipped")
         elif not ingredients_text.strip():
             started = time.perf_counter()
             results = self.ocr.read_many(images)
@@ -381,13 +388,23 @@ class ProductAnalyzer:
         return identity, ingredients_text, resolved_class
 
     def _failure_reason(
-        self, identity: Optional[ProductIdentity], trace: AnalysisTrace
+        self,
+        identity: Optional[ProductIdentity],
+        trace: AnalysisTrace,
+        *,
+        label_scan: bool = False,
     ) -> ProductUnidentifiedReason:
-        """arch.md 8.7 keeps three subtypes because the right user action differs."""
+        """arch.md 8.7 keeps these subtypes distinct because the user's next action differs."""
         if any("non-retail symbol" in note for note in trace.notes):
             return ProductUnidentifiedReason.NON_RETAIL_SYMBOL
         if identity is not None and identity.barcode:
             return ProductUnidentifiedReason.UNLISTED_PRODUCT
+        if not label_scan:
+            # Barcode mode, no barcode decoded at all: not the same claim as
+            # UNLISTED_PRODUCT (which says a barcode WAS read), and framed
+            # without blaming the photo — the fix is switching to a label
+            # photo, not retaking this one.
+            return ProductUnidentifiedReason.BARCODE_NOT_FOUND
         return ProductUnidentifiedReason.UNREADABLE
 
     # -- assessment -------------------------------------------------------

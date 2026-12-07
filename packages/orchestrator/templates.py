@@ -297,6 +297,11 @@ def product_unidentified_block(reason: ProductUnidentifiedReason) -> AnswerBlock
             "Photograph the ingredient panel and I'll analyse it directly.",
             "photograph_ingredient_panel",
         ),
+        ProductUnidentifiedReason.BARCODE_NOT_FOUND: (
+            "I couldn't find a barcode in that photo.",
+            "Photograph the ingredient label instead and I'll analyse it directly.",
+            "photograph_ingredient_panel",
+        ),
     }[reason]
 
     return AnswerBlock(

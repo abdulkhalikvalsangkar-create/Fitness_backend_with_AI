@@ -90,6 +90,16 @@ Read this section first — it's the reason this file exists.
     the same findings as the summary. Works the same way whether the
     product was identified by barcode or the scan was label-only with no
     product name. Full format in §5.
+12. **(2026-12-07) A Barcode-mode scan with no decodable barcode no longer
+    falls through to OCR, and has its own `reason`.** Until today, a
+    `scan_type: "product"` call with no `label_scan` whose photo didn't
+    actually contain a barcode (wrong angle, front of pack, no barcode in
+    frame) silently OCR'd whatever was in the photo instead — reporting
+    marketing text and barcode digit strings as "ingredients". It now
+    returns `product_found: false`, `reason: "barcode_not_found"` instead,
+    the same way an unlisted barcode already returned `"unlisted_product"`.
+    Treat it the same way: prompt the user to switch to a label photo. See
+    §4.2.
 
 ---
 
@@ -452,11 +462,15 @@ at the top level:
 
 #### Barcode not found → add the product from its label
 
-A photo whose **barcode is read but is in no product database** no longer falls
-through to OCR (that produced random text when the photo was just a barcode).
-The scan returns a "product not found" answer instead:
+Neither **a barcode that's read but in no product database**, nor **a
+Barcode-mode photo that doesn't decode to a barcode at all**, falls through to
+OCR any more (that produced random text — marketing copy, batch codes — when
+the photo wasn't an ingredient panel). Both return a "product not found"
+answer instead, distinguished only by `reason` and whether `product.barcode`
+is set:
 
 ```jsonc
+// reason: "unlisted_product" — a barcode WAS read
 { "action": "scan", "product_found": false,
   "verdict": "unidentified", "reason": "unlisted_product",
   "next_action": "photograph_ingredient_panel",
@@ -465,11 +479,34 @@ The scan returns a "product not found" answer instead:
   "identified_via": null, "score": null }
 ```
 
+```jsonc
+// reason: "barcode_not_found" — no barcode decoded from the photo at all
+{ "action": "scan", "product_found": false,
+  "verdict": "unidentified", "reason": "barcode_not_found",
+  "next_action": "photograph_ingredient_panel",
+  "product": { "name": null, "brand": null, "quantity": null,
+               "barcode": null, "image_url": null },
+  "identified_via": null, "score": null }
+```
+
 `product_found` is `true` for every analysed product and `false` here. `reason`
-is one of `unlisted_product` (barcode read, product unknown — or known by name
-but with no ingredient list on record), `non_retail_symbol` or `unreadable`.
-For `unlisted_product`, show "Product not found — scan its label to add the
-details", keep the `product.barcode`, and let the user photograph the label.
+is one of:
+
+- `unlisted_product` — a barcode WAS read, but the product is unknown (or
+  known by name with no ingredient list on record). `product.barcode` is set.
+- `barcode_not_found` — Barcode-mode scan (no `label_scan`), no barcode
+  decoded from the photo at all (wrong angle, front of pack, no barcode in
+  frame). `product.barcode` is `null`. **Not** the same claim as
+  `unlisted_product` — no barcode was ever read, so don't show the barcode
+  back to the user.
+- `non_retail_symbol` — the code read is not a retail product barcode (a QR
+  code or internal/logistics symbol).
+- `unreadable` — no barcode and (in a `label_scan` call) OCR found nothing
+  usable either.
+
+For `unlisted_product` and `barcode_not_found`, show "Product not found — scan
+its label to add the details" and let the user photograph the label;
+`next_action` is `photograph_ingredient_panel` for both.
 
 **Second call — the label scan.** Same `scan` action, with the label photo and
 `label_scan: true`. OCR is allowed this time even if the photo also shows the
@@ -493,8 +530,11 @@ database returned. Without `label_scan: true`, `barcode`, `product_name` and
 other users (a wrong label must not change the answer for everyone), so
 scanning the same barcode again returns "not found" until it is in a database.
 
-A photo with **no** barcode (a label or ingredient panel) is read by OCR as
-before, and so is a non-product code such as a QR code (`non_retail_symbol`).
+A Barcode-mode photo (no `label_scan`) that doesn't decode to a barcode at all
+— wrong angle, front of pack, or a non-product code such as a QR code — is
+**not** OCR'd any more either; it returns `barcode_not_found` or
+`non_retail_symbol` the same way, prompting the same label-photo follow-up.
+OCR only ever runs on the dedicated `label_scan: true` call above.
 
 #### Product search → analyse the product the user picks
 

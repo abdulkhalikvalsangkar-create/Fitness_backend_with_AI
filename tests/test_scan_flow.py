@@ -110,19 +110,36 @@ class IdentifyTests(unittest.TestCase):
         self.assertEqual(text, PANEL)
         self.assertEqual(trace.identified_via, "barcode")
 
-    def test_photo_without_a_barcode_is_read_by_ocr(self) -> None:
+    def test_barcode_mode_does_not_fall_back_to_ocr_when_no_barcode_decodes(self) -> None:
+        # Barcode mode (label_scan=False, the default) stays barcode-only:
+        # OCR-ing whatever else is in frame — front of pack, marketing copy,
+        # a barcode digit string — produced nonsense ingredients instead of a
+        # clean "not found" (seen live: an Amul tub photographed in Barcode
+        # mode, no barcode in frame, OCR'd the marketing copy and reported
+        # "Tru"/"Real"/"Ice" as identified ingredients).
         self.scan.return_value = barcode_missing()
         (identity, text, _), trace = self.identify()
+        self.assertEqual(self.ocr_calls, 0)
+        self.assertEqual(text, "")
+        self.assertIsNone(identity)
+        self.assertIsNone(trace.identified_via)
+
+    def test_a_non_retail_symbol_in_barcode_mode_does_not_fall_back_to_ocr(self) -> None:
+        # A QR code on a document or label is not a product barcode; barcode
+        # mode must not OCR whatever else is in the photo either way.
+        self.scan.return_value = barcode_missing(non_retail=True)
+        (_, text, _), _ = self.identify()
+        self.assertEqual(self.ocr_calls, 0)
+        self.assertEqual(text, "")
+
+    def test_label_scan_still_reads_ocr_when_no_barcode_decodes(self) -> None:
+        # The dedicated label-photo flow is unaffected: OCR still runs when
+        # the user is deliberately photographing a label (label_scan=True).
+        self.scan.return_value = barcode_missing()
+        (identity, text, _), trace = self.identify(label_scan=True)
         self.assertEqual(self.ocr_calls, 1)
         self.assertEqual(text, PANEL)
         self.assertEqual(trace.identified_via, "ocr")
-
-    def test_a_non_retail_symbol_still_falls_back_to_ocr(self) -> None:
-        # A QR code on a document or label is not a product barcode: read the text.
-        self.scan.return_value = barcode_missing(non_retail=True)
-        (_, text, _), _ = self.identify()
-        self.assertEqual(self.ocr_calls, 1)
-        self.assertEqual(text, PANEL)
 
     # -- the follow-up: the user photographs the label --------------------
 
@@ -163,6 +180,14 @@ class AnalyzeTests(unittest.TestCase):
         analysis, _ = self.analyzer.analyze([b"image"])
         self.assertEqual(analysis.unidentified_reason, ProductUnidentifiedReason.UNLISTED_PRODUCT)
         self.assertEqual(analysis.identity.barcode, BARCODE)
+        self.assertEqual(analysis.ingredients, [])
+        self.analyzer.ocr.read_many.assert_not_called()
+
+    def test_no_barcode_decoded_in_barcode_mode_returns_barcode_not_found(self) -> None:
+        with mock.patch.object(analyzer_mod.barcode_mod, "scan", return_value=barcode_missing()):
+            analysis, _ = self.analyzer.analyze([b"image"])
+        self.assertEqual(analysis.unidentified_reason, ProductUnidentifiedReason.BARCODE_NOT_FOUND)
+        self.assertIsNone(analysis.identity)
         self.assertEqual(analysis.ingredients, [])
         self.analyzer.ocr.read_many.assert_not_called()
 

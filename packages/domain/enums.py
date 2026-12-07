@@ -103,11 +103,16 @@ class BlockType(StrEnum):
 
 
 class ProductUnidentifiedReason(StrEnum):
-    """arch.md 8.7 keeps these three distinct because the user's next action differs."""
+    """arch.md 8.7 keeps these distinct because the user's next action differs."""
 
     UNREADABLE = "unreadable"
     NON_RETAIL_SYMBOL = "non_retail_symbol"
     UNLISTED_PRODUCT = "unlisted_product"
+    # Barcode-mode scan (label_scan=False) found no barcode at all in the
+    # photo — distinct from UNLISTED_PRODUCT (a barcode WAS read, just not
+    # found in any database). Phrased without blaming the photo, since the
+    # right next step is switching to a label photo, not retaking this one.
+    BARCODE_NOT_FOUND = "barcode_not_found"
 
 
 class Verdict(StrEnum):
