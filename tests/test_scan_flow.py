@@ -15,7 +15,7 @@ from fastapi import HTTPException
 from apps.api import actions
 from apps.api.security import Principal
 from packages.domain.enums import ProductUnidentifiedReason
-from packages.domain.models import ProductIdentity
+from packages.domain.models import ProductIdentity, ResolvedIngredient
 from packages.product import analyzer as analyzer_mod
 from packages.product.analyzer import ProductAnalyzer, _apply_hint
 
@@ -198,6 +198,36 @@ class AnalyzeTests(unittest.TestCase):
         analysis, _ = self.analyzer.analyze([b"image"])
         self.assertEqual(analysis.ingredients, [])
         self.assertIsNone(analysis.identified_via)
+
+
+class EnqueueResearchTests(unittest.TestCase):
+    """A large unresolved panel must not be truncated: cost of a research
+    job is not a concern, and a silent cap stranded anything past the Nth
+    unresolved token forever (every rescan re-derives the same leftovers)."""
+
+    def test_every_unresolved_ingredient_is_enqueued_not_just_the_first_ten(self) -> None:
+        analyzer = ProductAnalyzer(mock.Mock(), user_id="u1")
+        analyzer.jobs = mock.Mock()
+        analyzer.jobs.enqueue.return_value = "job-id"
+
+        unresolved = [
+            ResolvedIngredient(raw_token=f"Ingredient {i}", position=i)
+            for i in range(15)
+        ]
+        analyzer._enqueue_research(
+            unresolved,
+            attachment_ids=["a1"],
+            context=None,
+            scan_id="s1",
+            product_class="food",
+        )
+
+        research_calls = [
+            call
+            for call in analyzer.jobs.enqueue.call_args_list
+            if call.kwargs.get("job_type") == analyzer_mod.JobType.CHEMICAL_RESEARCH
+        ]
+        self.assertEqual(len(research_calls), 15)
 
 
 class HintTests(unittest.TestCase):

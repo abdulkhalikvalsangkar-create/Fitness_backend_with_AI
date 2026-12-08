@@ -485,8 +485,13 @@ class ProductAnalyzer:
         hint: Optional[dict[str, Any]] = None,
         barcode: Optional[str] = None,
     ) -> list[str]:
+        # No cap: cost of a research job is not a concern here, and capping
+        # silently stranded anything past the Nth unresolved token forever —
+        # a 23-ingredient panel with 20 unresolved only ever got the first 10
+        # researched, no matter how many times it was rescanned, since each
+        # scan re-derives the same priority order over the same leftovers.
         job_ids: list[str] = []
-        for ingredient in _research_priority(unresolved)[:10]:
+        for ingredient in _research_priority(unresolved):
             token = ingredient.raw_token.strip()
             if not token:
                 continue

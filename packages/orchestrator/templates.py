@@ -23,6 +23,7 @@ from packages.domain.enums import (
     Severity,
     Verdict,
 )
+from packages.product.e_numbers import bare_number_name
 from packages.domain.models import (
     AnswerBlock,
     Citation,
@@ -531,10 +532,15 @@ def product_blocks(analysis: "ProductAnalysis") -> list[AnswerBlock]:
     rows = []
     for ingredient in analysis.ingredients:
         hazard = hazards_by_id.get(ingredient.chemical_id or "")
+        display_name = (
+            ingredient.display_name
+            or bare_number_name(ingredient.raw_token)
+            or ingredient.raw_token
+        )
         rows.append(
             {
                 "position": ingredient.position + 1,
-                "name": ingredient.display_name or ingredient.raw_token,
+                "name": display_name,
                 "raw": ingredient.raw_token,
                 "amount": ingredient.amount,
                 "recognised": ingredient.resolved,

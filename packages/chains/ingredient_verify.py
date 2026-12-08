@@ -49,6 +49,17 @@ it as the original text otherwise. Never invent a MORE SPECIFIC compound
 than the text actually supports: "preservative" stays "preservative" — it
 does not become a guess at which preservative.
 
+A bare 3-4 digit number on its own (e.g. "627", "211", "330") is almost
+always an INS/E-number food additive code with the "E" or "INS" prefix
+dropped by OCR or by the label itself — this is standard practice on Indian
+packaged-food labels. Treat it as is_ingredient: true and, if you recognise
+the specific code, set canonical_name to the additive it designates (627 is
+Disodium Guanylate, 631 is Disodium Inosinate, 211 is Sodium Benzoate, and so
+on for the standard INS/E-number table) rather than rejecting it as a
+barcode fragment or batch code. Only reject a bare number when it is far too
+long or short for an INS/E-number (barcodes, phone numbers, dates) or sits
+next to other context that clearly marks it as something else.
+
 You are not asked for, and must not give, any opinion about safety or
 hazard here — classification only."""
 
