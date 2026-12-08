@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 import time
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any, Callable, Optional
 
 from fastapi import HTTPException
@@ -428,6 +428,30 @@ def handle_job_enqueue(body: dict, principal: Principal, session: Session) -> di
 # sync — the data plane that replaces csv_health_data in the payload
 # --------------------------------------------------------------------------
 
+# Field names `sync` understands per section. Anything else is reported back
+# in `ignored`, so a misspelt name (`weight` for `weight_kg`) is visible to the
+# app instead of silently leaving the column empty.
+_SYNC_KEYS = {
+    "metrics": {"metric", "measured_on", "value", "unit", "source"},
+    "activities": {
+        "activity_type", "started_at", "duration_min", "distance_m", "calories", "load", "source",
+    },
+}
+
+
+def _sync_number(value: Any, field: str) -> Any:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise HTTPException(status_code=400, detail=f"{field} must be a number or null")
+    return value
+
+
+def _note_ignored(ignored: dict[str, list[str]], section: str, item: dict, known: Any) -> None:
+    for key in item:
+        if key not in known and key not in ignored.setdefault(section, []):
+            ignored[section].append(key)
+
 
 @action("sync")
 def handle_sync(body: dict, principal: Principal, session: Session) -> dict[str, Any]:
@@ -437,16 +461,45 @@ def handle_sync(body: dict, principal: Principal, session: Session) -> dict[str,
     users = UserRepository(session)
     users.upsert(user_id, locale=body.get("locale") or "en")
 
+    from packages.storage.repositories.health import (
+        MEDICAL_FIELDS,
+        MEDICAL_NUMBER_FIELDS,
+        NUTRITION_FIELDS,
+        NUTRITION_SYNC_FIELDS,
+    )
+
     written: dict[str, int] = {}
+    ignored: dict[str, list[str]] = {}
+    health = HealthRepository(session, user_id)
+
+    # Validate the sections with free-form numbers before writing anything.
+    medical = body.get("medical")
+    if isinstance(medical, dict):
+        medical_date = _parse_date(medical.get("report_date"), "medical.report_date")
+        for key in MEDICAL_NUMBER_FIELDS:
+            if key in medical:
+                _sync_number(medical[key], f"medical.{key}")
+    days = []
+    for index, day in enumerate(body.get("nutrition") or []):
+        if not isinstance(day, dict):
+            continue
+        for key in NUTRITION_FIELDS:
+            if key in day:
+                _sync_number(day[key], f"nutrition[{index}].{key}")
+        days.append((_parse_date(day.get("consumed_on"), "nutrition[].consumed_on"), day))
 
     profile = body.get("profile")
     if isinstance(profile, dict):
         users.upsert_profile(user_id, **profile)
         written["profile"] = 1
+        _note_ignored(
+            ignored, "profile", profile, users.PROFILE_FIELDS | users.PROFILE_JSON_FIELDS
+        )
 
     for metric in body.get("metrics") or []:
         if not isinstance(metric, dict):
             continue
+        _note_ignored(ignored, "metrics", metric, _SYNC_KEYS["metrics"])
         session.execute(
             sql_text(
                 """
@@ -466,42 +519,15 @@ def handle_sync(body: dict, principal: Principal, session: Session) -> dict[str,
         )
         written["metrics"] = written.get("metrics", 0) + 1
 
-    for day in body.get("nutrition") or []:
-        if not isinstance(day, dict):
-            continue
-        session.execute(
-            sql_text(
-                """
-                INSERT INTO nutrition_day
-                    (user_id, consumed_on, calories, protein_g, carbs_g, fat_g,
-                     fiber_g, sugar_g, sodium_mg, water_ml, source)
-                VALUES (:uid, :d, :cal, :p, :c, :f, :fb, :s, :so, :w, :src)
-                ON DUPLICATE KEY UPDATE
-                    calories = VALUES(calories), protein_g = VALUES(protein_g),
-                    carbs_g = VALUES(carbs_g), fat_g = VALUES(fat_g),
-                    fiber_g = VALUES(fiber_g), sugar_g = VALUES(sugar_g),
-                    sodium_mg = VALUES(sodium_mg), water_ml = VALUES(water_ml)
-                """
-            ),
-            {
-                "uid": user_id,
-                "d": _parse_date(day.get("consumed_on"), "nutrition[].consumed_on"),
-                "cal": day.get("calories"),
-                "p": day.get("protein_g"),
-                "c": day.get("carbs_g"),
-                "f": day.get("fat_g"),
-                "fb": day.get("fiber_g"),
-                "s": day.get("sugar_g"),
-                "so": day.get("sodium_mg"),
-                "w": day.get("water_ml"),
-                "src": day.get("source"),
-            },
-        )
+    for consumed_on, day in days:
+        health.save_nutrition_day(consumed_on, day)
+        _note_ignored(ignored, "nutrition", day, NUTRITION_SYNC_FIELDS | {"consumed_on"})
         written["nutrition"] = written.get("nutrition", 0) + 1
 
     for act in body.get("activities") or []:
         if not isinstance(act, dict):
             continue
+        _note_ignored(ignored, "activities", act, _SYNC_KEYS["activities"])
         session.execute(
             sql_text(
                 """
@@ -524,36 +550,13 @@ def handle_sync(body: dict, principal: Principal, session: Session) -> dict[str,
         )
         written["activities"] = written.get("activities", 0) + 1
 
-    medical = body.get("medical")
     if isinstance(medical, dict):
-        import json as _json
-
-        session.execute(
-            sql_text(
-                """
-                INSERT INTO medical_report
-                    (user_id, report_date, bmi, systolic, diastolic, hba1c,
-                     lipids, labs, flags, conditions, allergies, medications)
-                VALUES (:uid, :d, :bmi, :sys, :dia, :hba1c,
-                        :lipids, :labs, :flags, :cond, :allerg, :meds)
-                """
-            ),
-            {
-                "uid": user_id,
-                "d": _parse_date(medical.get("report_date"), "medical.report_date"),
-                "bmi": medical.get("bmi"),
-                "sys": medical.get("systolic"),
-                "dia": medical.get("diastolic"),
-                "hba1c": medical.get("hba1c"),
-                "lipids": _json.dumps(medical.get("lipids") or {}),
-                "labs": _json.dumps(medical.get("labs") or {}),
-                "flags": _json.dumps(medical.get("flags") or []),
-                "cond": _json.dumps(medical.get("conditions") or []),
-                "allerg": _json.dumps(medical.get("allergies") or []),
-                "meds": _json.dumps(medical.get("medications") or []),
-            },
-        )
+        health.save_medical(medical_date, medical)
+        _note_ignored(ignored, "medical", medical, set(MEDICAL_FIELDS) | {"report_date"})
         written["medical"] = 1
+
+    if ignored:
+        logger.warning("sync ignored unknown fields: %s", ignored)
 
     # arch.md 7.3 event-driven bust: new data invalidates this user's answers,
     # and the aggregates that feed the fingerprint get rebuilt off the request.
@@ -566,14 +569,16 @@ def handle_sync(body: dict, principal: Principal, session: Session) -> dict[str,
         idempotency_key=f"agg:{user_id}",
     )
 
-    return {"action": "sync", "written": written, "aggregate_job_id": job_id}
+    return {"action": "sync", "written": written, "ignored": ignored, "aggregate_job_id": job_id}
 
 
 @action("dashboard")
 def handle_dashboard(body: dict, principal: Principal, session: Session) -> dict[str, Any]:
     """Return app-facing scores and the current body-fat measurement."""
     on = _parse_date(body.get("date"), "date") if body.get("date") else date.today()
-    if on > date.today():
+    # One day of slack: just after midnight in India the app's date is already
+    # tomorrow on a server that runs on UTC.
+    if on > date.today() + timedelta(days=1):
         raise HTTPException(status_code=400, detail="date cannot be in the future")
 
     health = HealthRepository(session, principal.user_id)

@@ -251,3 +251,21 @@ class SleepActionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DashboardDateTests(unittest.TestCase):
+    """At 00:04 in India the app is a day ahead of a UTC server."""
+
+    def call(self, on):
+        from apps.api.actions import handle_dashboard
+
+        health = mock.Mock()
+        health.dashboard_metric_points.return_value = []
+        health.dashboard_activity_days.return_value = {}
+        with mock.patch("apps.api.actions.HealthRepository", return_value=health):
+            return handle_dashboard({"date": on.isoformat()}, ME, None)
+
+    def test_tomorrow_is_accepted_and_later_is_not(self) -> None:
+        self.assertEqual(self.call(TODAY + timedelta(days=1))["date"], (TODAY + timedelta(days=1)).isoformat())
+        with self.assertRaises(HTTPException):
+            self.call(TODAY + timedelta(days=2))

@@ -42,3 +42,6 @@ Thumbs.db
 *.swp
 
 database
+
+# Database exports from phpMyAdmin
+movenetics_fitness.sql

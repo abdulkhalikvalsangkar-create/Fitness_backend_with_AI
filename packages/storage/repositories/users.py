@@ -181,17 +181,14 @@ class UserRepository:
             int(row["version"]),
         )
 
+    PROFILE_FIELDS = frozenset(
+        {"display_name", "date_of_birth", "age_band", "sex", "height_cm", "weight_kg", "pregnancy_status"}
+    )
+    PROFILE_JSON_FIELDS = frozenset({"goals", "preferences"})
+
     def upsert_profile(self, user_id: str, **fields: Any) -> None:
-        allowed = {
-            "display_name",
-            "date_of_birth",
-            "age_band",
-            "sex",
-            "height_cm",
-            "weight_kg",
-            "pregnancy_status",
-        }
-        json_fields = {"goals", "preferences"}
+        allowed = self.PROFILE_FIELDS
+        json_fields = self.PROFILE_JSON_FIELDS
 
         params: dict[str, Any] = {"uid": user_id}
         columns: list[str] = []

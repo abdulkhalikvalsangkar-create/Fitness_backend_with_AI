@@ -55,6 +55,12 @@ NUTRITION_FIELDS = {
     "water_ml",
     "diet_quality",
 }
+# What `sync` may write to a nutrition day; `entries` is the meal list (JSON).
+NUTRITION_SYNC_FIELDS = NUTRITION_FIELDS | {"entries", "source"}
+
+MEDICAL_NUMBER_FIELDS = ("bmi", "systolic", "diastolic", "hba1c")
+MEDICAL_JSON_FIELDS = ("lipids", "labs", "flags", "conditions", "allergies", "medications")
+MEDICAL_FIELDS = MEDICAL_NUMBER_FIELDS + MEDICAL_JSON_FIELDS
 
 
 def _loads(value: Any) -> Any:
@@ -486,6 +492,81 @@ class HealthRepository:
             )
 
         return added
+
+    def save_medical(self, report_date: date, values: dict[str, Any]) -> None:
+        """Save a medical update from the app without losing earlier values.
+
+        Only `latest_medical` (the newest row) is ever read, so a new row must
+        not leave out what the user saved before. A field that is sent replaces
+        the stored value (an empty list clears it: that is the user's answer);
+        a field that is not sent keeps its stored value. One row per date.
+        """
+        sent = {k: values[k] for k in MEDICAL_FIELDS if k in values}
+        for key in MEDICAL_JSON_FIELDS:
+            if key in sent and sent[key] is not None:
+                sent[key] = json.dumps(sent[key])
+        columns = ", ".join(MEDICAL_FIELDS)
+        params = {"uid": self.user_id, "d": report_date}
+
+        same_day = self.session.execute(
+            text(
+                "SELECT id FROM medical_report WHERE user_id = :uid AND report_date = :d "
+                "ORDER BY id DESC LIMIT 1"
+            ),
+            params,
+        ).scalar()
+        if same_day is not None:
+            if sent:
+                assignments = ", ".join(f"{k} = :{k}" for k in sent)
+                self.session.execute(
+                    text(f"UPDATE medical_report SET {assignments} WHERE id = :rid"),
+                    {**sent, "rid": same_day},
+                )
+            return
+
+        previous = self.session.execute(
+            text(
+                f"SELECT {columns} FROM medical_report WHERE user_id = :uid AND report_date <= :d "
+                "ORDER BY report_date DESC, id DESC LIMIT 1"
+            ),
+            params,
+        ).mappings().first()
+        row = {k: (previous[k] if previous else None) for k in MEDICAL_FIELDS}
+        row.update(sent)
+        marks = ", ".join(f":{k}" for k in MEDICAL_FIELDS)
+        self.session.execute(
+            text(
+                f"INSERT INTO medical_report (user_id, report_date, {columns}) "
+                f"VALUES (:uid, :d, {marks})"
+            ),
+            {**row, **params},
+        )
+
+    def save_nutrition_day(self, day: date, values: dict[str, Any]) -> None:
+        """Set only the fields sent; resending a day never blanks the others."""
+        sent = {k: values[k] for k in sorted(NUTRITION_SYNC_FIELDS) if k in values}
+        if "entries" in sent and sent["entries"] is not None:
+            sent["entries"] = json.dumps(sent["entries"])
+        params = {**sent, "uid": self.user_id, "d": day}
+        updated = 0
+        if sent:
+            assignments = ", ".join(f"{k} = :{k}" for k in sent)
+            updated = self.session.execute(
+                text(
+                    f"UPDATE nutrition_day SET {assignments} "
+                    "WHERE user_id = :uid AND consumed_on = :d"
+                ),
+                params,
+            ).rowcount
+        else:
+            updated = self.session.execute(
+                text("SELECT COUNT(*) FROM nutrition_day WHERE user_id = :uid AND consumed_on = :d"),
+                params,
+            ).scalar()
+        if not updated:
+            names = ", ".join(["user_id", "consumed_on", *sent])
+            marks = ", ".join([":uid", ":d", *(f":{k}" for k in sent)])
+            self.session.execute(text(f"INSERT INTO nutrition_day ({names}) VALUES ({marks})"), params)
 
     # -- precomputed aggregates (arch.md 6.1) -----------------------------
 

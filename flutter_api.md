@@ -709,11 +709,26 @@ block a perfectly valid photo before it ever reaches the server).
 ```
 
 ```jsonc
-{ "action": "sync", "written": { "profile": 1, "metrics": 1 }, "aggregate_job_id": "..." }
+{ "action": "sync", "written": { "profile": 1, "metrics": 1 }, "ignored": {}, "aggregate_job_id": "..." }
 ```
 
 All four top-level sections (`profile`, `metrics`, `nutrition`, `activities`,
 `medical`) are independently optional — send only what changed.
+
+**(2026-12-08) What is kept and what is replaced:**
+- **`ignored`** lists field names the backend did not recognise, per section,
+  e.g. `{"profile": ["weight"]}` means `weight` was not stored (use
+  `weight_kg`). It should always be `{}`; anything in it is a bug in the app.
+- A field you **leave out** keeps its stored value. A field you send as
+  `null` (or `[]` for a list) **clears** it, so leave out what the user did
+  not touch instead of sending `null`.
+- `medical`: one record per `report_date`. A new date starts from the latest
+  earlier record, so blood pressure or allergies saved before are not lost
+  when only `conditions` is sent. `allergies: []` means "no allergies".
+- `nutrition`: resending a day updates only the fields sent. Also accepts
+  `entries` (the meal list, any JSON) and `diet_quality` (a number).
+- Numbers in `medical` and `nutrition` must be numbers or `null`; anything
+  else is a `400` and nothing from the call is stored.
 
 ### Dashboard read contract
 
@@ -745,8 +760,8 @@ to the server's current date. See `API.md` for the full response example.
 | `goals` | list of strings | ✅ (was missing from `API.md`) | ✅ — appears verbatim as "goals: ..." in what the model reads |
 | `preferences` | list of strings | ✅ (was missing from `API.md`) | ✅ — same, "preferences: ..." |
 
-Any other key inside `profile` is silently ignored (not an error, not stored)
-— `UserRepository.upsert_profile` only recognises the columns above.
+Any other key inside `profile` is not stored; it is listed in the response's
+`ignored` so the mistake is visible.
 
 #### `metrics[]` — the canonical metric-name allowlist
 
