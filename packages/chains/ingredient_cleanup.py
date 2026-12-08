@@ -66,6 +66,15 @@ class IngredientTextCleaner(Chain):
     system_prompt = SYSTEM
 
     def clean(self, raw_text: str) -> Optional[str]:
+        """Returns the cleaned ingredient text, `""` when the model is
+        confident there is no ingredient list in this text at all (a
+        nutrition-facts panel, a photo of the front of the pack...), or
+        `None` when the cleaner itself didn't run (empty input, call
+        failed/unavailable) — the caller must tell these apart: `None` means
+        "fall back to the original text unchanged", `""` means "there is
+        nothing here to parse as ingredients, don't fall back to the noisy
+        original either".
+        """
         if not raw_text or not raw_text.strip():
             return None
 
@@ -75,7 +84,6 @@ class IngredientTextCleaner(Chain):
             return None
 
         if not result.value.found_ingredient_list:
-            return None
+            return ""
 
-        cleaned = result.value.cleaned_text.strip()
-        return cleaned or None
+        return result.value.cleaned_text.strip()

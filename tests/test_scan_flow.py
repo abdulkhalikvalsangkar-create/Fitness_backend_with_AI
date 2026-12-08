@@ -143,21 +143,28 @@ class IdentifyTests(unittest.TestCase):
 
     # -- the follow-up: the user photographs the label --------------------
 
-    def test_label_scan_reads_the_label_even_when_the_photo_shows_a_barcode(self) -> None:
+    def test_label_scan_never_decodes_the_barcode_even_when_the_photo_shows_one(self) -> None:
+        # The two modes are mutually exclusive, not a fallback chain: a
+        # barcode that happens to also be readable in a label photo must not
+        # silently swap in a database record and skip OCR — that defeats the
+        # entire point of the user deliberately photographing the label.
         self.scan.return_value = barcode_found()
-        self.lookup.return_value = off_record(found=False)
         (identity, text, _), trace = self.identify(label_scan=True)
+        self.scan.assert_not_called()
         self.assertEqual(self.ocr_calls, 1)
         self.assertEqual(text, PANEL)
         self.assertEqual(trace.identified_via, "ocr")
-        self.assertEqual(identity.barcode, BARCODE)
+        self.assertIsNone(identity)
 
-    def test_label_scan_still_prefers_a_database_record_with_ingredients(self) -> None:
+    def test_label_scan_does_not_look_up_the_database_even_with_a_barcode_hint(self) -> None:
         self.scan.return_value = barcode_found()
         self.lookup.return_value = off_record(found=True, ingredients=PANEL, name="Choco Bar")
-        _, trace = self.identify(label_scan=True)
-        self.assertEqual(self.ocr_calls, 0)
-        self.assertEqual(trace.identified_via, "barcode")
+        (identity, text, _), trace = self.identify(label_scan=True)
+        self.analyzer.products.by_barcode.assert_not_called()
+        self.lookup.assert_not_called()
+        self.assertEqual(self.ocr_calls, 1)
+        self.assertEqual(text, PANEL)
+        self.assertEqual(trace.identified_via, "ocr")
 
 
 class AnalyzeTests(unittest.TestCase):
@@ -198,6 +205,33 @@ class AnalyzeTests(unittest.TestCase):
         analysis, _ = self.analyzer.analyze([b"image"])
         self.assertEqual(analysis.ingredients, [])
         self.assertIsNone(analysis.identified_via)
+
+    def test_label_scan_runs_the_full_pipeline_from_ocr_text(self) -> None:
+        """With the barcode out of the way (see IdentifyTests above), OCR
+        text must still flow all the way through parsing, resolution and
+        research-enqueueing exactly like any other ingredients_text source —
+        the rest of `analyze()` doesn't know or care where the text came
+        from."""
+        self.analyzer.ocr.read_many.return_value = [
+            SimpleNamespace(text=PANEL, cached=False, error=None, ok=True)
+        ]
+        self.analyzer.resolver = mock.Mock()
+        self.analyzer.resolver.resolve_panel.side_effect = lambda tokens: [
+            ResolvedIngredient(raw_token=t.text, position=i) for i, t in enumerate(tokens)
+        ]
+        self.analyzer.jobs = mock.Mock()
+        self.analyzer.jobs.enqueue.return_value = "job-id"
+
+        analysis, _ = self.analyzer.analyze([b"image"], label_scan=True)
+
+        analyzer_mod.barcode_mod.scan.assert_not_called()
+        self.assertEqual(analysis.identified_via, "ocr")
+
+        parsed_tokens = self.analyzer.resolver.resolve_panel.call_args.args[0]
+        self.assertEqual([t.text for t in parsed_tokens], ["Sugar", "Palm Oil", "Tartrazine"])
+        self.assertEqual(len(analysis.ingredients), 3)
+        self.assertTrue(all(not i.resolved for i in analysis.ingredients))
+        self.assertEqual(self.analyzer.jobs.enqueue.call_count, 4)  # 3 research + 1 parent
 
 
 class EnqueueResearchTests(unittest.TestCase):

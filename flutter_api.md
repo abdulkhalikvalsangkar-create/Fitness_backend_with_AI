@@ -115,6 +115,17 @@ Read this section first — it's the reason this file exists.
       real limits (8 MB, and that `image/heic` is on the accepted list —
       iPhones shoot HEIC by default) rather than a stricter or different
       rule baked into the app. See §4.3.
+14. **(2026-12-08) The label-scan call (`label_scan: true`) no longer reads
+    the barcode from the photo at all, even if one is in frame.** Until
+    today, if the photo also happened to show a decodable barcode that
+    matched a database record with an ingredient list already on file, that
+    record silently won out over OCR — a label-scan call would return
+    `identified_via: "barcode"` instead of running OCR, despite the user
+    deliberately photographing the label. The two modes are now fully
+    separate: Barcode-mode never touches OCR, and a label scan never touches
+    the barcode pipeline. `product.barcode` on a label-scan response comes
+    only from the `barcode` you send in the request body (§5.2 below) —
+    never from decoding the photo.
 
 ---
 
@@ -527,8 +538,10 @@ its label to add the details" and let the user photograph the label;
 `next_action` is `photograph_ingredient_panel` for both.
 
 **Second call — the label scan.** Same `scan` action, with the label photo and
-`label_scan: true`. OCR is allowed this time even if the photo also shows the
-barcode. Optionally send what the user typed:
+`label_scan: true`. This call runs OCR only — the barcode is never decoded
+from the photo on this call, even if one is in frame, so it can never
+silently fall back into the barcode pipeline. Optionally send what the user
+typed:
 
 ```jsonc
 { "action": "scan", "scan_type": "product",
@@ -540,9 +553,9 @@ barcode. Optionally send what the user typed:
 ```
 
 The result is a normal analysis (`identified_via: "ocr"`) and `product` carries
-the barcode / name / brand supplied. Details you type never override what a
-database returned. Without `label_scan: true`, `barcode`, `product_name` and
-`brand` are ignored. An invalid `barcode` is a `400`.
+the barcode / name / brand you sent — there is no database lookup on this
+call for those to be checked against. Without `label_scan: true`, `barcode`,
+`product_name` and `brand` are ignored. An invalid `barcode` is a `400`.
 
 ⚠️ The analysis is for that scan only: the label details are **not** saved for
 other users (a wrong label must not change the answer for everyone), so

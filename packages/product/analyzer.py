@@ -163,7 +163,14 @@ class ProductAnalyzer:
         if _llm_configured():
             cleaned = IngredientTextCleaner().clean(ingredients_text)
             trace.cleanup_ms = round((time.perf_counter() - started) * 1000, 2)
-            if cleaned and cleaned != ingredients_text:
+            # `None` means the cleaner didn't run at all (nothing to compare,
+            # keep the original text); `""` is a confident "no ingredient
+            # list is present in this text" verdict and must not fall back
+            # to the original — that original is exactly the
+            # nutrition-facts/marketing noise the cleaner was asked to
+            # recognise as not-an-ingredient-list, and parsing it anyway
+            # reports things like "Energy", "492", "Protein" as ingredients.
+            if cleaned is not None and cleaned != ingredients_text:
                 logger.info(
                     "scan cleanup: before_chars=%d after_chars=%d before=%r after=%r",
                     len(ingredients_text), len(cleaned), ingredients_text[:800], cleaned[:800],
@@ -291,21 +298,27 @@ class ProductAnalyzer:
     ) -> tuple[Optional[ProductIdentity], str, str]:
         """Returns (identity, ingredients_text, product_class).
 
-        Ingredient text in order of trust: the product database, then — only
-        when no barcode was read, or the user is deliberately photographing a
-        label (`label_scan`) — the label OCR.
-
-        A decoded barcode that no database knows does NOT fall through to OCR.
-        The photo is usually just the barcode, and OCR on it returns digits and
-        stray glyphs that used to be analysed as if they were an ingredient
-        list. The caller answers "product not found" and asks for a label photo.
+        The two modes are mutually exclusive, not a fallback chain: Barcode
+        mode never touches OCR, however the decode or the database lookup
+        goes; a label scan never touches the barcode pipeline, however
+        promising a barcode in the photo looks. A decoded barcode that
+        happens to also be readable in a label photo must not silently swap
+        in a cached/upstream database record and skip OCR — that defeats the
+        entire point of the user deliberately photographing the label.
+        `identity.barcode` for a label scan comes from `hint` instead (the
+        barcode the client already has from the first response), applied by
+        the caller via `_apply_hint()`.
         """
         resolved_class = product_class or DEFAULT_PRODUCT_CLASS
 
         # 1. barcode — decoded from the photo, or given directly when the user
-        #    picked a product from search and there is no photo at all.
+        #    picked a product from search and there is no photo at all. Never
+        #    attempted at all for a label scan: see the docstring above.
         started = time.perf_counter()
-        if images:
+        if label_scan:
+            scan = barcode_mod.BarcodeResult()
+            trace.notes.append("label scan: barcode decode skipped by design")
+        elif images:
             scan = barcode_mod.scan(images)
         elif barcode:
             digits = barcode_mod.normalise_payload(barcode)
@@ -316,7 +329,7 @@ class ProductAnalyzer:
             scan = barcode_mod.BarcodeResult()
         trace.barcode_ms = round((time.perf_counter() - started) * 1000, 2)
 
-        if images and not barcode_mod.backend_available():
+        if images and not label_scan and not barcode_mod.backend_available():
             trace.notes.append(f"barcode backend unavailable: {barcode_mod.backend_error()}")
 
         identity: Optional[ProductIdentity] = None
