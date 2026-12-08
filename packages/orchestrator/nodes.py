@@ -907,11 +907,14 @@ def _verify_product_claims(state: ConversationState) -> None:
             )
 
     # Every name the prose uses must come from the panel we actually read.
-    known = {
-        (i.display_name or i.raw_token).lower()
-        for i in analysis.ingredients
-        if (i.display_name or i.raw_token)
-    }
+    # Uses the exact same fallback as the rendered table (product_blocks) —
+    # two independent copies of "display_name or raw_token" previously
+    # disagreed the moment one of them learned about bare-number display
+    # names and the other didn't, flagging every unresolved E-number row as
+    # an unsupported claim.
+    from packages.product.e_numbers import effective_display_name
+
+    known = {effective_display_name(i).lower() for i in analysis.ingredients if i.raw_token}
     table_block = next(
         (b for b in state.payload.blocks if b.type is BlockType.INGREDIENT_TABLE), None
     )

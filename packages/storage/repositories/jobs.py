@@ -63,16 +63,55 @@ class JobRepository:
         max_attempts: int = 3,
         delay_seconds: int = 0,
         idempotency_key: Optional[str] = None,
+        retry_if_result_status: Optional[set[str]] = None,
     ) -> str:
         """Returns the job id. With an idempotency key, a repeat enqueue
-        returns the existing job instead of creating a duplicate."""
+        returns the existing job instead of creating a duplicate.
+
+        `retry_if_result_status`: a job type's own "succeeded" can still mean
+        "inconclusive" rather than "resolved for good" — chemical research
+        rejecting a token as not a real ingredient, say. When the existing
+        job's own `result["status"]` is in this set, re-arm that same row
+        (back to queued, same idempotency key, nothing duplicated) instead of
+        handing back its stale verdict forever. Without this, a token wrongly
+        rejected once before a prompt fix landed can never be looked at
+        again, no matter how many times the product is rescanned.
+        """
         if idempotency_key:
             existing = self.session.execute(
-                text("SELECT job_id FROM job WHERE idempotency_key = :k"),
+                text("SELECT job_id, status, result FROM job WHERE idempotency_key = :k"),
                 {"k": idempotency_key},
-            ).first()
+            ).mappings().first()
             if existing:
-                return existing[0]
+                stale = False
+                if retry_if_result_status and existing["status"] in ("succeeded", "failed", "cancelled"):
+                    result = _loads(existing["result"]) or {}
+                    stale = result.get("status") in retry_if_result_status
+
+                if not stale:
+                    return existing["job_id"]
+
+                self.session.execute(
+                    text(
+                        """
+                        UPDATE job
+                        SET status = 'queued', result = NULL, error = NULL,
+                            attempts = 0, claim_token = NULL, lease_expires_at = NULL,
+                            finished_at = NULL, available_at = :avail,
+                            payload = :payload, priority = :prio
+                        WHERE job_id = :jid
+                        """
+                    ),
+                    {
+                        "jid": existing["job_id"],
+                        "avail": (
+                            datetime.now(timezone.utc) + timedelta(seconds=max(0, delay_seconds))
+                        ).replace(tzinfo=None),
+                        "payload": json.dumps(payload, default=str),
+                        "prio": priority,
+                    },
+                )
+                return existing["job_id"]
 
         job_id = uuid.uuid4().hex
         available_at = datetime.now(timezone.utc) + timedelta(seconds=max(0, delay_seconds))

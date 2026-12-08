@@ -246,6 +246,12 @@ class ProductAnalyzer:
                 hint=hint,
                 barcode=None if images else barcode,
             )
+            logger.info(
+                "scan research: %d unresolved -- %d job(s) enqueued (parent=%s)",
+                len(unresolved),
+                max(0, len(analysis.pending_job_ids) - 1),
+                analysis.pending_job_ids[-1] if analysis.pending_job_ids else None,
+            )
 
         from packages.config import get_settings
 
@@ -504,6 +510,11 @@ class ProductAnalyzer:
                     user_id=self.user_id,
                     priority=200,
                     idempotency_key=f"chem:{token.lower()[:150]}",
+                    # A prior "rejected"/"not_found" verdict is the verifier
+                    # or ETL coming up empty, not proof the token isn't a real
+                    # ingredient — worth another look on a later scan rather
+                    # than stuck forever on one early miss.
+                    retry_if_result_status={"rejected", "not_found"},
                 )
             )
 

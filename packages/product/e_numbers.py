@@ -11,7 +11,7 @@ this table is itself a source of truth for resolution or hazard.
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import Any, Optional
 
 _BARE_NUMBER = frozenset(str(n) for n in range(100, 1600))
 
@@ -68,3 +68,18 @@ def bare_number_name(raw_token: str) -> Optional[str]:
     if not name:
         return None
     return f"{name} ({token})"
+
+
+def effective_display_name(ingredient: Any) -> str:
+    """The one name shown for an ingredient row — resolved display name,
+    else the bare-number guess, else the raw token.
+
+    Every place that shows or validates an ingredient name (the rendered
+    table, and guard_out's check that the narration only names ingredients
+    that are actually in the structured findings) must call this one
+    function rather than reimplementing the fallback — two independent
+    copies of "display_name or raw_token" silently drifted apart the first
+    time one of them learned about bare-number names and the other didn't.
+    """
+
+    return ingredient.display_name or bare_number_name(ingredient.raw_token) or ingredient.raw_token

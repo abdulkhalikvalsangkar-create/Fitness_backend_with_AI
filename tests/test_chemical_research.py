@@ -147,5 +147,38 @@ class ResearchChemicalTests(unittest.TestCase):
         self.assertEqual(result["status"], "not_found")
 
 
+class AutoPublishDraftsTests(unittest.TestCase):
+    """A chemical drafted before automatic review existed (seed data, an
+    older manual run) must not stay unverified forever once the admin
+    setting is automatic — the maintenance tick sweeps the backlog."""
+
+    def setUp(self) -> None:
+        self.session = mock.Mock()
+        self.addCleanup(mock.patch.stopall)
+        self.admin_settings = mock.patch.object(handlers_mod, "AdminSettingRepository").start()
+
+    def test_skips_the_sweep_under_manual_review(self) -> None:
+        self.admin_settings.return_value.get.return_value = "manual"
+        with mock.patch("packages.etl.chemical.ChemicalEtl") as etl_cls:
+            published = handlers_mod._auto_publish_drafts(self.session)
+
+        etl_cls.assert_not_called()
+        self.assertEqual(published, 0)
+
+    def test_publishes_every_pending_draft_under_automatic_review(self) -> None:
+        self.admin_settings.return_value.get.return_value = "automatic"
+        with mock.patch("packages.etl.chemical.ChemicalEtl") as etl_cls:
+            etl_cls.return_value.pending_review.return_value = [
+                {"chemical_id": "sugar"},
+                {"chemical_id": "salt"},
+            ]
+            etl_cls.return_value.review.return_value = True
+            published = handlers_mod._auto_publish_drafts(self.session)
+
+        etl_cls.return_value.review.assert_any_call("sugar", reviewer="auto", mode="automatic")
+        etl_cls.return_value.review.assert_any_call("salt", reviewer="auto", mode="automatic")
+        self.assertEqual(published, 2)
+
+
 if __name__ == "__main__":
     unittest.main()

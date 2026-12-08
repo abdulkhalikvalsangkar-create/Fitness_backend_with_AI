@@ -664,6 +664,33 @@ def backfill_embeddings(ctx: JobContext) -> dict[str, Any]:
     return {**results, "remaining": remaining}
 
 
+def _auto_publish_drafts(session) -> int:
+    """Catch up anything still `draft` when the admin has review set to
+    automatic.
+
+    `research_chemical` only auto-publishes the chemical it just researched
+    — a chemical that was draft before automatic review was ever turned on
+    (seed data, an older manual-review run, an ETL path that never called
+    `review()`) stays draft forever otherwise, which is exactly why a
+    long-resolved, ordinary ingredient like "Sugar" can still show
+    "unverified / pending review" in the app with the setting on automatic.
+    """
+    from packages.etl.chemical import ChemicalEtl
+
+    mode = (
+        AdminSettingRepository(session).get("review_status_control_of_product") or "manual"
+    ).strip().lower()
+    if mode != "automatic":
+        return 0
+
+    etl = ChemicalEtl(session)
+    published = 0
+    for row in etl.pending_review(limit=200):
+        if etl.review(row["chemical_id"], reviewer="auto", mode="automatic"):
+            published += 1
+    return published
+
+
 def run_maintenance(session) -> dict[str, int]:
     """Housekeeping the worker runs on a slow tick.
 
@@ -682,6 +709,7 @@ def run_maintenance(session) -> dict[str, int]:
         "cache_pruned": cache_repo.prune_cold(),
         "rate_limits_purged": rate_repo.purge_expired(),
         "leases_reaped": job_repo.reap_expired_leases(),
+        "chemicals_auto_published": _auto_publish_drafts(session),
     }
 
     try:
