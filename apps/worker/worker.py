@@ -21,6 +21,7 @@ import socket
 import sys
 import time
 import traceback
+from concurrent.futures import ThreadPoolExecutor
 from logging.handlers import RotatingFileHandler
 from typing import Optional
 
@@ -56,10 +57,69 @@ def _backoff_seconds(attempt: int) -> int:
     return min(30 * (4 ** max(0, attempt - 1)), 900)
 
 
+def _run_one(job) -> bool:
+    """Run a single claimed job to completion. Returns whether it succeeded.
+
+    Called from a worker thread — each job already gets its own DB session
+    (never shared across jobs, let alone across threads), so running several
+    of these at once is safe. The jobs this exists for (chemical research:
+    one LLM call plus a handful of PubChem HTTP calls) spend almost all their
+    time waiting on the network, not the CPU, which is exactly the situation
+    threads help with even under Python's GIL.
+    """
+    handler_fn = get_handler(job.job_type)
+    if handler_fn is None:
+        logger.error("no handler for job type %s (job %s)", job.job_type, job.job_id)
+        with session_scope() as session:
+            JobRepository(session).fail(job.job_id, f"no handler for {job.job_type}")
+        return False
+
+    started = time.time()
+    try:
+        # Each job gets its own transaction: one failure cannot roll back
+        # the work of the job before it in the batch.
+        with session_scope() as session:
+            ctx = JobContext(
+                job_id=job.job_id,
+                session=session,
+                payload=job.payload,
+                user_id=job.user_id,
+                attempt=job.attempts,
+            )
+            result = handler_fn(ctx)
+            JobRepository(session).succeed(job.job_id, result or {})
+
+        logger.info(
+            "job %s (%s) ok in %.0fms", job.job_id, job.job_type, (time.time() - started) * 1000
+        )
+        return True
+
+    except Exception as exc:
+        logger.exception("job %s (%s) failed", job.job_id, job.job_type)
+        detail = f"{type(exc).__name__}: {exc}\n{traceback.format_exc(limit=5)}"
+        retry_in: Optional[int] = (
+            _backoff_seconds(job.attempts) if job.attempts < job.max_attempts else None
+        )
+        try:
+            with session_scope() as session:
+                JobRepository(session).fail(job.job_id, detail, retry_in_seconds=retry_in)
+        except Exception:
+            logger.exception("could not record failure for job %s", job.job_id)
+        return False
+
+
 def process_batch(worker_id: str) -> int:
-    """Claim and run one batch. Returns how many jobs were processed."""
+    """Claim and run one batch, concurrently. Returns how many jobs succeeded.
+
+    A claimed batch used to run one job at a time — with a 10-job batch and
+    each job spending a couple of seconds waiting on an LLM call plus a few
+    PubChem HTTP round trips, clearing one scan's worth of unresolved
+    ingredients could take several worker ticks even though every job was
+    independent of every other. Running the batch through a thread pool
+    instead means the whole batch finishes in roughly the time of its
+    slowest single job, not the sum of all of them.
+    """
     settings = get_settings()
-    processed = 0
 
     with session_scope() as session:
         repo = JobRepository(session)
@@ -72,45 +132,10 @@ def process_batch(worker_id: str) -> int:
     if not jobs:
         return 0
 
-    for job in jobs:
-        handler_fn = get_handler(job.job_type)
-        if handler_fn is None:
-            logger.error("no handler for job type %s (job %s)", job.job_type, job.job_id)
-            with session_scope() as session:
-                JobRepository(session).fail(job.job_id, f"no handler for {job.job_type}")
-            continue
+    with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
+        results = list(pool.map(_run_one, jobs))
 
-        started = time.time()
-        try:
-            # Each job gets its own transaction: one failure cannot roll back
-            # the work of the job before it in the batch.
-            with session_scope() as session:
-                ctx = JobContext(
-                    job_id=job.job_id,
-                    session=session,
-                    payload=job.payload,
-                    user_id=job.user_id,
-                    attempt=job.attempts,
-                )
-                result = handler_fn(ctx)
-                JobRepository(session).succeed(job.job_id, result or {})
-
-            processed += 1
-            logger.info(
-                "job %s (%s) ok in %.0fms", job.job_id, job.job_type, (time.time() - started) * 1000
-            )
-
-        except Exception as exc:
-            logger.exception("job %s (%s) failed", job.job_id, job.job_type)
-            detail = f"{type(exc).__name__}: {exc}\n{traceback.format_exc(limit=5)}"
-            retry_in: Optional[int] = (
-                _backoff_seconds(job.attempts) if job.attempts < job.max_attempts else None
-            )
-            try:
-                with session_scope() as session:
-                    JobRepository(session).fail(job.job_id, detail, retry_in_seconds=retry_in)
-            except Exception:
-                logger.exception("could not record failure for job %s", job.job_id)
+    return sum(1 for ok in results if ok)
 
     return processed
 
