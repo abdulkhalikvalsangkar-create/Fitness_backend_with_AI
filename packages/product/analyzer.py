@@ -253,12 +253,6 @@ class ProductAnalyzer:
                 hint=hint,
                 barcode=None if images else barcode,
             )
-            logger.info(
-                "scan research: %d unresolved -- %d job(s) enqueued (parent=%s)",
-                len(unresolved),
-                max(0, len(analysis.pending_job_ids) - 1),
-                analysis.pending_job_ids[-1] if analysis.pending_job_ids else None,
-            )
 
         from packages.config import get_settings
 
@@ -532,6 +526,7 @@ class ProductAnalyzer:
             )
 
         if not job_ids:
+            logger.info("scan research: %d unresolved -- 0 job(s) enqueued (no usable tokens)", len(unresolved))
             return []
 
         parent_id = self.jobs.enqueue(
@@ -553,6 +548,10 @@ class ProductAnalyzer:
         )
         for child_id in job_ids:
             self.jobs.add_dependency(parent_id, child_id)
+        logger.info(
+            "scan research: %d unresolved -- %d job(s) enqueued (parent=%s)",
+            len(unresolved), len(job_ids), parent_id,
+        )
         return [parent_id]
 
 
