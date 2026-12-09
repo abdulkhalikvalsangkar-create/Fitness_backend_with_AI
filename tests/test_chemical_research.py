@@ -76,6 +76,30 @@ class ResearchChemicalTests(unittest.TestCase):
         self.assertEqual(result["status"], "published")
         self.assertEqual(result["chemical_id"], "citric_acid")
 
+    def test_pubchem_match_also_records_the_raw_token_as_a_synonym(self) -> None:
+        """ChemicalEtl.ingest() only ever records the canonical name ("Citric
+        Acid") as a synonym -- never the raw token actually printed on the
+        label ("330"). Without this, a bare INS/E-number that PubChem happily
+        resolves still never matches on a later scan: live evidence was a
+        chemical published as 'citric_acid' from token '330' that stayed
+        'unresolved' on every subsequent scan because nothing linked '330'
+        itself to that dossier."""
+        outcome = EtlOutcome(chemical_id="citric_acid", created=True)
+        with mock.patch.object(
+            IngredientVerifier,
+            "verify",
+            return_value=IngredientVerdict(is_ingredient=True, canonical_name="Citric Acid"),
+        ), mock.patch("packages.etl.chemical.ChemicalEtl") as etl_cls, mock.patch(
+            "packages.storage.repositories.chemicals.ChemicalRepository"
+        ) as repo_cls:
+            etl_cls.return_value.ingest.return_value = outcome
+            etl_cls.return_value.review.return_value = True
+            handlers_mod.research_chemical(self._ctx("330"))
+
+        repo_cls.return_value.add_synonym.assert_called_once_with(
+            "citric_acid", "330", kind="synonym"
+        )
+
     def test_a_bare_e_number_token_is_passed_through_to_ingest(self) -> None:
         """A bare '627' IS the E-number by definition -- without this, a
         newly-researched additive is written with no e_number at all and

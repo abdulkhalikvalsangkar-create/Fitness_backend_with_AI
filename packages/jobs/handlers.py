@@ -407,6 +407,17 @@ def research_chemical(ctx: JobContext) -> dict[str, Any]:
             "reviewed_by": "auto" if published_automatically else None,
         }
 
+    # ChemicalEtl.ingest() only ever records the canonical name (e.g.
+    # "Citric Acid") as a synonym — never the raw token actually printed on
+    # the label ("330"). Without this, a bare INS/E-number that PubChem
+    # happily resolves still never matches on a later scan: nothing links
+    # "330" itself to the published "citric_acid" dossier, so it stays
+    # "unresolved" forever even though the KB has it.
+    if canonical.lower() != str(token).lower():
+        ChemicalRepository(ctx.session).add_synonym(
+            outcome.chemical_id, str(token), kind="synonym"
+        )
+
     published_automatically = False
     if review_mode == "automatic":
         published_automatically = etl.review(
