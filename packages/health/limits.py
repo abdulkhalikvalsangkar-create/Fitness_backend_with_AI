@@ -29,6 +29,19 @@ METRIC_LIMITS: dict[str, tuple[float, float]] = {
     "strain": (0, 21),
 }
 
+# One day's nutrition totals. Generous on purpose: this catches a unit or
+# typing slip (1160 g of protein), not an unusual diet.
+NUTRITION_LIMITS: dict[str, tuple[float, float]] = {
+    "calories": (0, 10_000),
+    "protein_g": (0, 500),
+    "carbs_g": (0, 1_000),
+    "fat_g": (0, 500),
+    "fiber_g": (0, 200),
+    "sugar_g": (0, 1_000),
+    "sodium_mg": (0, 20_000),
+    "water_ml": (0, 15_000),
+}
+
 _POUNDS = {"lb", "lbs", "pound", "pounds"}
 _KG_PER_POUND = 0.45359237
 
@@ -69,4 +82,13 @@ def metric_problem(metric: Any, value: Any, unit: Any, label: str) -> Optional[s
     if not low <= checked <= high:
         suffix = " kg" if metric == "weight" and checked != number else ""
         return _out_of_range(f"{label} ({metric})", checked, low, high, round(checked, 1)) + suffix
+    return None
+
+
+def nutrition_problem(day: Mapping[str, Any], label: str) -> Optional[str]:
+    """Message for the first nutrition total outside its range, else None."""
+    for key, (low, high) in NUTRITION_LIMITS.items():
+        value = _number(day.get(key))
+        if value is not None and not low <= value <= high:
+            return f"{label}.{key} must be between {low:g} and {high:g} (got {value:g})"
     return None

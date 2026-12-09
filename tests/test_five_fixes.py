@@ -104,3 +104,28 @@ class ChatbotDerivedMetricTests(unittest.TestCase):
     def test_date_lookup_includes_recovery(self):
         names = [m["metric"] for m in self.toolset().execute("get_metrics_for_date", {"date": date.today().isoformat()})["metrics"]]
         self.assertIn("recovery", names)
+
+
+class WeightAndNutritionTests(unittest.TestCase):
+    def test_nutrition_over_limit_is_400(self):
+        body = {"nutrition": [{"consumed_on": "2026-12-09", "calories": 11176, "protein_g": 1160}]}
+        with self.assertRaises(HTTPException) as ctx:
+            actions.handle_sync(body, MagicMock(user_id="u1"), MagicMock())
+        self.assertEqual(ctx.exception.status_code, 400)
+        self.assertIn("calories", ctx.exception.detail)
+
+    def test_profile_weight_replaces_stale_weight_metric(self):
+        from sqlalchemy import create_engine, text
+        from sqlalchemy.orm import Session
+        from packages.storage.repositories.health import HealthRepository
+
+        engine = create_engine("sqlite://")
+        with engine.begin() as c:
+            c.execute(text("CREATE TABLE health_metric (user_id TEXT, metric TEXT, measured_on DATE, value REAL, unit TEXT, source TEXT)"))
+            c.execute(text("INSERT INTO health_metric VALUES ('u1','weight',:d,20.2,'kg','chat')"), {"d": TODAY})
+        with Session(engine) as s:
+            repo = HealthRepository(s, "u1")
+            repo.set_current_weight(71.3, TODAY)
+            self.assertEqual(s.execute(text("SELECT value FROM health_metric")).scalar(), 71.3)
+            repo.set_current_weight(72.0, TODAY + timedelta(days=1))
+            self.assertEqual(s.execute(text("SELECT COUNT(*) FROM health_metric")).scalar(), 2)

@@ -890,6 +890,11 @@ something triggered from an inferred suggestion.
 (lb is converted), `body_fat` 3–70 %, `steps` 0–100000, `spo2` 50–100, `rhr` 20–200,
 `hrv` 1–500, `sleep_hours` 0–24. Outside → HTTP 400 with the field named. Validate in the app too.
 
+Nutrition totals per day are limited too: `calories` 0–10000, `protein_g` 0–500, `carbs_g` 0–1000,
+`fat_g` 0–500, `fiber_g` 0–200, `sugar_g` 0–1000, `sodium_mg` 0–20000, `water_ml` 0–15000 (400 otherwise).
+Meal names do NOT go at the top of a nutrition day (`name` is reported in `ignored`): put each meal inside `entries`, e.g. `"entries":[{"name":"chicken","calories":300}]`.
+Saving `profile.weight_kg` also updates today's stored `weight` metric, so `context.latest_metrics` and the profile always agree.
+
 ### 4.4b `dashboard.history` — a run of days in one call
 
 Request: `{"action":"dashboard.history","days":30,"date":"2026-12-09"}` (`days` 1–90, default 30; `date` optional).

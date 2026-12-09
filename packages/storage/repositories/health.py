@@ -451,6 +451,28 @@ class HealthRepository:
             },
         )
 
+    def set_current_weight(self, kg: float, on: Optional[date] = None) -> None:
+        """Make the stored weight agree with the profile weight just saved, so
+        `latest_metrics` and the profile never disagree. Every source's row for
+        the day is updated; if there is none, a manual one is added."""
+        day = on or date.today()
+        params = {"uid": self.user_id, "d": day, "v": kg}
+        updated = self.session.execute(
+            text(
+                "UPDATE health_metric SET value = :v, unit = 'kg' "
+                "WHERE user_id = :uid AND metric = 'weight' AND measured_on = :d"
+            ),
+            params,
+        ).rowcount
+        if not updated:
+            self.session.execute(
+                text(
+                    "INSERT INTO health_metric (user_id, metric, measured_on, value, unit, source) "
+                    "VALUES (:uid, 'weight', :d, :v, 'kg', 'manual')"
+                ),
+                params,
+            )
+
     def merge_medical(
         self,
         *,

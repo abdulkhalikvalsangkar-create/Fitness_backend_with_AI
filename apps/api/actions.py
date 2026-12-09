@@ -488,7 +488,7 @@ def handle_sync(body: dict, principal: Principal, session: Session) -> dict[str,
                 _sync_number(day[key], f"nutrition[{index}].{key}")
         days.append((_parse_date(day.get("consumed_on"), "nutrition[].consumed_on"), day))
 
-    from packages.health.limits import metric_problem, profile_problem
+    from packages.health.limits import metric_problem, nutrition_problem, profile_problem
 
     problem = profile_problem(body["profile"]) if isinstance(body.get("profile"), dict) else None
     for index, metric in enumerate(body.get("metrics") or []):
@@ -498,6 +498,11 @@ def handle_sync(body: dict, principal: Principal, session: Session) -> dict[str,
             problem = metric_problem(
                 metric.get("metric"), metric.get("value"), metric.get("unit"), f"metrics[{index}]"
             )
+    for index, day in enumerate(body.get("nutrition") or []):
+        if problem:
+            break
+        if isinstance(day, dict):
+            problem = nutrition_problem(day, f"nutrition[{index}]")
     if problem:
         raise HTTPException(status_code=400, detail=problem)
 
@@ -505,6 +510,8 @@ def handle_sync(body: dict, principal: Principal, session: Session) -> dict[str,
     if isinstance(profile, dict):
         users.upsert_profile(user_id, **profile)
         written["profile"] = 1
+        if profile.get("weight_kg") is not None:
+            health.set_current_weight(float(profile["weight_kg"]))
         _note_ignored(
             ignored, "profile", profile, users.PROFILE_FIELDS | users.PROFILE_JSON_FIELDS
         )
