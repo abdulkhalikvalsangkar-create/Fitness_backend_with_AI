@@ -17,7 +17,10 @@ import logging
 from datetime import date, datetime, timedelta
 from typing import Any, Callable, Optional
 
+from sqlalchemy import text
 from sqlalchemy.orm import Session
+
+from packages.health import build_history
 
 from packages.storage.repositories.conversation import ConversationRepository
 from packages.storage.repositories.health import KNOWN_METRICS, HealthRepository
@@ -25,6 +28,12 @@ from packages.storage.repositories.health import KNOWN_METRICS, HealthRepository
 logger = logging.getLogger(__name__)
 
 MAX_TOOL_ROUNDS = 4
+
+# Not stored as daily rows: recovery and strain are calculated from the stored
+# inputs, and heart rate is averaged from the raw samples. Reading them here
+# means the assistant sees what the dashboard shows.
+DERIVED_METRICS = {"recovery", "strain", "heart_rate"}
+TOOL_METRICS = sorted(KNOWN_METRICS | DERIVED_METRICS)
 
 TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
@@ -54,7 +63,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                 "properties": {
                     "metric": {
                         "type": "string",
-                        "enum": sorted(KNOWN_METRICS),
+                        "enum": TOOL_METRICS,
                         "description": "Which metric to summarise.",
                     },
                     "days": {"type": "integer", "description": "Window length, default 7."},
@@ -71,7 +80,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "metric": {"type": "string", "enum": sorted(KNOWN_METRICS)},
+                    "metric": {"type": "string", "enum": TOOL_METRICS},
                     "days": {"type": "integer", "description": "How many days, default 14."},
                 },
                 "required": ["metric"],
@@ -123,7 +132,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "metric": {"type": "string", "enum": sorted(KNOWN_METRICS)},
+                    "metric": {"type": "string", "enum": TOOL_METRICS},
                     "days": {"type": "integer", "description": "Length of each window, default 7."},
                 },
                 "required": ["metric"],
@@ -139,6 +148,9 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         },
     },
 ]
+
+
+_DERIVED_UNITS = {"recovery": "score", "strain": "score", "heart_rate": "bpm"}
 
 
 def _parse_date(value: Any) -> Optional[date]:
@@ -195,18 +207,76 @@ class HealthToolset:
         if parsed is None:
             return {"error": f"could not parse date {date!r}; use YYYY-MM-DD"}
         points = self.repo.metrics_for_date(parsed)
-        if not points:
+        metrics = [{"metric": p.metric, "value": p.value, "unit": p.unit} for p in points]
+        have = {m["metric"] for m in metrics}
+        for name in sorted(DERIVED_METRICS - have):
+            value = dict(self._derived_series(name, 1, parsed)).get(parsed)
+            if value is not None:
+                metrics.append({"metric": name, "value": value, "unit": _DERIVED_UNITS[name]})
+        if not metrics:
             return {"date": str(parsed), "metrics": [], "note": "no data recorded for that date"}
+        return {"date": str(parsed), "metrics": metrics}
+
+    def _derived_series(self, metric: str, days: int, end: Optional[date] = None) -> list[tuple[date, float]]:
+        """(day, value) for the `days` days ending on `end`, oldest first."""
+        end = end or date.today()
+        if metric == "heart_rate":
+            rows = self.session.execute(
+                text(
+                    "SELECT sample_date, AVG(sample_value) AS v FROM health_sample "
+                    "WHERE user_id = :uid AND metric = 'heart_rate' "
+                    "AND sample_date > :since AND sample_date <= :end "
+                    "GROUP BY sample_date ORDER BY sample_date"
+                ),
+                {"uid": self.user_id, "since": end - timedelta(days=days), "end": end},
+            ).all()
+            return [(r[0], round(float(r[1]), 1)) for r in rows if r[1] is not None]
+        history = build_history(
+            on=end,
+            days=days,
+            metric_points=self.repo.dashboard_metric_points(end, days=days + 1),
+            activity_days=self.repo.dashboard_activity_days(end, days=days + 1),
+        )
+        return [
+            (date.fromisoformat(h["date"]), h[metric]["value"])
+            for h in history
+            if h[metric]["value"] is not None
+        ]
+
+    def _derived_stat(self, metric: str, days: int) -> Optional[dict[str, Any]]:
+        series = self._derived_series(metric, days * 2)
+        cutoff = date.today() - timedelta(days=days)
+        now = [v for d, v in series if d > cutoff]
+        before = [v for d, v in series if d <= cutoff]
+        if not now:
+            return None
+        mean = sum(now) / len(now)
         return {
-            "date": str(parsed),
-            "metrics": [
-                {"metric": p.metric, "value": p.value, "unit": p.unit} for p in points
-            ],
+            "window_days": days,
+            "mean": round(mean, 2),
+            "min": min(now),
+            "max": max(now),
+            "delta_vs_previous": round(mean - sum(before) / len(before), 2) if before else None,
+            "sample_count": len(now),
         }
 
     def summarise_metric(self, metric: str, days: int = 7) -> dict[str, Any]:
+        if metric in DERIVED_METRICS:
+            days = max(1, min(days, 90))
+            stat = self._derived_stat(metric, days)
+            if stat is None:
+                return {"metric": metric, "note": f"no {metric} data in the last {days} days"}
+            return {
+                "metric": metric,
+                "window_days": days,
+                "mean": stat["mean"],
+                "min": stat["min"],
+                "max": stat["max"],
+                "change_vs_previous_window": stat["delta_vs_previous"],
+                "days_with_data": stat["sample_count"],
+            }
         if metric not in KNOWN_METRICS:
-            return {"error": f"unknown metric {metric!r}", "known": sorted(KNOWN_METRICS)}
+            return {"error": f"unknown metric {metric!r}", "known": TOOL_METRICS}
         stat = self.repo.metric_summary(metric, days=max(1, min(days, 365)))
         if stat is None:
             return {"metric": metric, "note": f"no {metric} data in the last {days} days"}
@@ -221,8 +291,15 @@ class HealthToolset:
         }
 
     def get_trend(self, metric: str, days: int = 14) -> dict[str, Any]:
+        if metric in DERIVED_METRICS:
+            series = self._derived_series(metric, max(1, min(days, 90)))
+            return {
+                "metric": metric,
+                "days": days,
+                "series": [{"date": str(d), "value": v} for d, v in series],
+            }
         if metric not in KNOWN_METRICS:
-            return {"error": f"unknown metric {metric!r}", "known": sorted(KNOWN_METRICS)}
+            return {"error": f"unknown metric {metric!r}", "known": TOOL_METRICS}
         series = self.repo.metric_series(metric, days=max(1, min(days, 180)))
         return {
             "metric": metric,
@@ -273,10 +350,18 @@ class HealthToolset:
         }
 
     def compare_periods(self, metric: str, days: int = 7) -> dict[str, Any]:
-        if metric not in KNOWN_METRICS:
-            return {"error": f"unknown metric {metric!r}", "known": sorted(KNOWN_METRICS)}
+        if metric not in KNOWN_METRICS and metric not in DERIVED_METRICS:
+            return {"error": f"unknown metric {metric!r}", "known": TOOL_METRICS}
         window = max(1, min(days, 90))
-        recent = self.repo.metric_summary(metric, days=window)
+        if metric in DERIVED_METRICS:
+            derived = self._derived_stat(metric, window)
+            recent = (
+                None
+                if derived is None
+                else type("Stat", (), {"mean": derived["mean"], "delta_vs_previous": derived["delta_vs_previous"]})
+            )
+        else:
+            recent = self.repo.metric_summary(metric, days=window)
         if recent is None:
             return {"metric": metric, "note": "not enough data to compare"}
         return {

@@ -75,3 +75,32 @@ class HistoryTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ChatbotDerivedMetricTests(unittest.TestCase):
+    def toolset(self):
+        from packages.tools.health_tools import HealthToolset
+
+        with patch("packages.tools.health_tools.HealthRepository") as repo, patch(
+            "packages.tools.health_tools.ConversationRepository"
+        ):
+            ts = HealthToolset(MagicMock(), "u1")
+        today = date.today()
+        ts.repo.dashboard_metric_points.return_value = [
+            {"metric": "sleep_hours", "value": 7.5, "measured_on": today - timedelta(days=i), "source": "health_connect"}
+            for i in range(40)
+        ]
+        ts.repo.dashboard_activity_days.return_value = {}
+        ts.repo.metrics_for_date.return_value = []
+        return ts
+
+    def test_chatbot_can_read_recovery(self):
+        ts = self.toolset()
+        out = ts.execute("get_trend", {"metric": "recovery", "days": 5})
+        self.assertEqual(len(out["series"]), 5)
+        self.assertIsNotNone(ts.execute("summarise_metric", {"metric": "recovery"})["mean"])
+        self.assertIn("direction", ts.execute("compare_periods", {"metric": "recovery"}))
+
+    def test_date_lookup_includes_recovery(self):
+        names = [m["metric"] for m in self.toolset().execute("get_metrics_for_date", {"date": date.today().isoformat()})["metrics"]]
+        self.assertIn("recovery", names)
