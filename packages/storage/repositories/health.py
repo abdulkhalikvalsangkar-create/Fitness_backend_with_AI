@@ -15,6 +15,7 @@ from typing import Any, Optional
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from packages.health.scores import source_rank
 from packages.domain.models import (
     Activity,
     ActivitySession,
@@ -63,6 +64,18 @@ MEDICAL_JSON_FIELDS = ("lipids", "labs", "flags", "conditions", "allergies", "me
 MEDICAL_FIELDS = MEDICAL_NUMBER_FIELDS + MEDICAL_JSON_FIELDS
 
 
+def _best_by(rows: Any, key: Any) -> list[Any]:
+    """One row per key. When two sources report the same thing the preferred
+    source wins (device over manual over chat); on a tie the later row does."""
+    best: dict[Any, Any] = {}
+    for row in rows:
+        k = key(row)
+        current = best.get(k)
+        if current is None or source_rank(row["source"]) >= source_rank(current["source"]):
+            best[k] = row
+    return list(best.values())
+
+
 def _loads(value: Any) -> Any:
     if value is None:
         return None
@@ -90,11 +103,12 @@ class HealthRepository:
     def metrics_for_date(self, on: date) -> list[MetricPoint]:
         rows = self.session.execute(
             text(
-                "SELECT metric, value, unit, measured_on FROM health_metric "
-                "WHERE user_id = :uid AND measured_on = :d ORDER BY metric"
+                "SELECT metric, value, unit, measured_on, source FROM health_metric "
+                "WHERE user_id = :uid AND measured_on = :d ORDER BY metric, ingested_at"
             ),
             {"uid": self.user_id, "d": on},
         ).mappings().all()
+        rows = sorted(_best_by(rows, lambda r: r["metric"]), key=lambda r: r["metric"])
         return [
             MetricPoint(
                 metric=r["metric"],
@@ -110,7 +124,7 @@ class HealthRepository:
         rows = self.session.execute(
             text(
                 """
-                SELECT hm.metric, hm.value, hm.unit, hm.measured_on
+                SELECT hm.metric, hm.value, hm.unit, hm.measured_on, hm.source
                 FROM health_metric hm
                 JOIN (
                     SELECT metric, MAX(measured_on) AS max_day
@@ -118,11 +132,13 @@ class HealthRepository:
                     GROUP BY metric
                 ) latest ON latest.metric = hm.metric AND latest.max_day = hm.measured_on
                 WHERE hm.user_id = :uid
-                ORDER BY hm.metric
+                ORDER BY hm.metric, hm.ingested_at
                 """
             ),
             {"uid": self.user_id},
         ).mappings().all()
+        # The same day can hold one row per source: show one value per metric.
+        rows = sorted(_best_by(rows, lambda r: r["metric"]), key=lambda r: r["metric"])
         return [
             MetricPoint(
                 metric=r["metric"],
@@ -140,12 +156,13 @@ class HealthRepository:
         since = date.today() - timedelta(days=days - 1)
         rows = self.session.execute(
             text(
-                "SELECT metric, value, unit, measured_on FROM health_metric "
+                "SELECT metric, value, unit, measured_on, source FROM health_metric "
                 "WHERE user_id = :uid AND metric = :m AND measured_on >= :since "
-                "ORDER BY measured_on"
+                "ORDER BY measured_on, ingested_at"
             ),
             {"uid": self.user_id, "m": metric, "since": since},
         ).mappings().all()
+        rows = sorted(_best_by(rows, lambda r: r["measured_on"]), key=lambda r: r["measured_on"])
         return [
             MetricPoint(
                 metric=r["metric"],
@@ -156,9 +173,15 @@ class HealthRepository:
             for r in rows
         ]
 
-    def dashboard_metric_points(self, through: date, baseline_days: int = 28) -> list[dict[str, Any]]:
-        """Raw score inputs for the dashboard, including baseline provenance."""
-        since = through - timedelta(days=baseline_days + 7)
+    def dashboard_metric_points(
+        self, through: date, baseline_days: int = 28, days: int = 8
+    ) -> list[dict[str, Any]]:
+        """Raw score inputs for the dashboard, including baseline provenance.
+
+        `days` is how many days of scores will be calculated; each needs
+        `baseline_days` of history before it.
+        """
+        since = through - timedelta(days=baseline_days + days)
         rows = self.session.execute(
             text(
                 "SELECT metric, value, unit, measured_on, source FROM health_metric "
@@ -170,8 +193,8 @@ class HealthRepository:
         ).mappings().all()
         return [dict(row) for row in rows]
 
-    def dashboard_activity_days(self, through: date) -> dict[date, dict[str, float]]:
-        since = through - timedelta(days=6)
+    def dashboard_activity_days(self, through: date, days: int = 8) -> dict[date, dict[str, float]]:
+        since = through - timedelta(days=days - 1)
         rows = self.session.execute(
             text(
                 "SELECT DATE(started_at) AS activity_day, SUM(duration_min) AS active_minutes, "
@@ -199,47 +222,73 @@ class HealthRepository:
         if metric not in KNOWN_METRICS:
             return None
         since = date.today() - timedelta(days=days - 1)
-        row = self.session.execute(
-            text(
-                "SELECT AVG(value) AS mean, MIN(value) AS lo, MAX(value) AS hi, COUNT(*) AS n "
-                "FROM health_metric "
-                "WHERE user_id = :uid AND metric = :m AND measured_on >= :since AND value IS NOT NULL"
-            ),
-            {"uid": self.user_id, "m": metric, "since": since},
-        ).mappings().first()
-
-        if not row or not row["n"]:
+        values = self._daily_values(metric, since)
+        if not values:
             return None
+        previous = self._daily_values(metric, since - timedelta(days=days), before=since)
 
-        prev = self.session.execute(
-            text(
-                "SELECT AVG(value) AS mean FROM health_metric "
-                "WHERE user_id = :uid AND metric = :m "
-                "  AND measured_on >= :prev_since AND measured_on < :since AND value IS NOT NULL"
-            ),
-            {
-                "uid": self.user_id,
-                "m": metric,
-                "prev_since": since - timedelta(days=days),
-                "since": since,
-            },
-        ).mappings().first()
-
-        mean = _f(row["mean"])
-        prev_mean = _f(prev["mean"]) if prev else None
+        mean = sum(values) / len(values)
+        prev_mean = sum(previous) / len(previous) if previous else None
         delta = None
-        if mean is not None and prev_mean is not None:
+        if prev_mean is not None:
             delta = round(mean - prev_mean, 4)
 
         return RollingStat(
             metric=metric,
             window_days=days,
-            mean=round(mean, 4) if mean is not None else None,
-            min=_f(row["lo"]),
-            max=_f(row["hi"]),
+            mean=round(mean, 4),
+            min=min(values),
+            max=max(values),
             delta_vs_previous=delta,
-            sample_count=int(row["n"]),
+            sample_count=len(values),
         )
+
+    def _daily_values(self, metric: str, since: date, before: Optional[date] = None) -> list[float]:
+        """One value per day (the preferred source's), oldest first."""
+        clause = "AND measured_on < :before" if before else ""
+        params: dict[str, Any] = {"uid": self.user_id, "m": metric, "since": since}
+        if before:
+            params["before"] = before
+        rows = self.session.execute(
+            text(
+                "SELECT measured_on, value, source FROM health_metric "
+                f"WHERE user_id = :uid AND metric = :m AND measured_on >= :since {clause} "
+                "AND value IS NOT NULL ORDER BY measured_on, ingested_at"
+            ),
+            params,
+        ).mappings().all()
+        rows = sorted(_best_by(rows, lambda r: r["measured_on"]), key=lambda r: r["measured_on"])
+        return [float(r["value"]) for r in rows]
+
+    def stored_features(self, on: date) -> dict[str, Any]:
+        """Biological-age inputs the account already holds (week averages and
+        today's scores). Anything it does not hold is simply absent."""
+        from packages.health.scores import build_dashboard
+
+        features: dict[str, Any] = {}
+        for metric, name in (("sleep_hours", "sleep_hours"), ("rhr", "resting_heart_rate"), ("hrv", "hrv")):
+            stat = self.metric_summary(metric, 7)
+            if stat is not None and stat.mean is not None:
+                features[name] = round(stat.mean, 2)
+        dashboard = build_dashboard(
+            on=on,
+            metric_points=self.dashboard_metric_points(on),
+            activity_days=self.dashboard_activity_days(on),
+        )
+        for score, name in (("recovery", "recovery_score"), ("strain", "day_strain")):
+            value = dashboard[score]["value"]
+            if value is not None:
+                features[name] = value
+        activity = self.session.execute(
+            text(
+                "SELECT activity_type FROM activity_session WHERE user_id = :uid "
+                "AND started_at >= :since ORDER BY started_at DESC LIMIT 1"
+            ),
+            {"uid": self.user_id, "since": on - timedelta(days=7)},
+        ).scalar()
+        if activity:
+            features["activity_type"] = str(activity)
+        return features
 
     def nutrition_day(self, on: date) -> list[MetricPoint]:
         row = self.session.execute(

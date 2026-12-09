@@ -159,7 +159,7 @@ class SleepActionTests(unittest.TestCase):
         self.assertEqual(result["stages"]["deep"], {"mins": 105, "percent": 25})
         self.assertEqual(result["sleep_score"], 100)
         self.health.record_metric.assert_called_with(
-            "sleep_hours", 7.0, "h", measured_on=TODAY, source="wearable"
+            "sleep_hours", 7.0, "h", measured_on=TODAY, source="health_connect"
         )
         row = self.session.execute(text("SELECT sleep_bank_mins, sleep_needed_mins FROM daily_sleep_summary")).one()
         self.assertEqual(tuple(row), (-60, 490))

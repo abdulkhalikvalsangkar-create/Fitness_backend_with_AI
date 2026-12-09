@@ -23,7 +23,7 @@ from packages.config import get_settings
 from packages.domain.auth import FirebaseExchangeRequest, LogoutRequest, RefreshRequest
 from packages.domain.enums import ConsentScope, JobType
 from packages.domain.models import Attachment
-from packages.health import build_dashboard
+from packages.health import build_dashboard, build_history
 from packages.orchestrator import new_state, run_turn, total_latency_ms
 from packages.product.summary import product_summary
 from packages.storage.db import session_scope
@@ -488,6 +488,19 @@ def handle_sync(body: dict, principal: Principal, session: Session) -> dict[str,
                 _sync_number(day[key], f"nutrition[{index}].{key}")
         days.append((_parse_date(day.get("consumed_on"), "nutrition[].consumed_on"), day))
 
+    from packages.health.limits import metric_problem, profile_problem
+
+    problem = profile_problem(body["profile"]) if isinstance(body.get("profile"), dict) else None
+    for index, metric in enumerate(body.get("metrics") or []):
+        if problem:
+            break
+        if isinstance(metric, dict):
+            problem = metric_problem(
+                metric.get("metric"), metric.get("value"), metric.get("unit"), f"metrics[{index}]"
+            )
+    if problem:
+        raise HTTPException(status_code=400, detail=problem)
+
     profile = body.get("profile")
     if isinstance(profile, dict):
         users.upsert_profile(user_id, **profile)
@@ -588,6 +601,34 @@ def handle_dashboard(body: dict, principal: Principal, session: Session) -> dict
         activity_days=health.dashboard_activity_days(on),
     )
     return {"action": "dashboard", **result}
+
+
+MAX_HISTORY_DAYS = 90
+
+
+@action("dashboard.history")
+def handle_dashboard_history(body: dict, principal: Principal, session: Session) -> dict[str, Any]:
+    """Recovery, strain and sleep for a run of days in ONE call (the 30-day chart)."""
+    on = _parse_date(body.get("date"), "date") if body.get("date") else date.today()
+    if on > date.today() + timedelta(days=1):
+        raise HTTPException(status_code=400, detail="date cannot be in the future")
+    days = body.get("days", 30)
+    if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= MAX_HISTORY_DAYS:
+        raise HTTPException(status_code=400, detail=f"days must be a whole number from 1 to {MAX_HISTORY_DAYS}")
+
+    health = HealthRepository(session, principal.user_id)
+    history = build_history(
+        on=on,
+        days=days,
+        metric_points=health.dashboard_metric_points(on, days=days + 1),
+        activity_days=health.dashboard_activity_days(on, days=days + 1),
+    )
+    return {
+        "action": "dashboard.history",
+        "from": history[0]["date"],
+        "to": history[-1]["date"],
+        "history": history,
+    }
 
 
 # --------------------------------------------------------------------------
@@ -1020,7 +1061,16 @@ def handle_memory(body: dict, principal: Principal, session: Session) -> dict[st
     op = str(body.get("op") or "list")
 
     if op == "list":
-        return {"action": "memory", "memories": repo.recall(principal.user_id, body.get("kind"))}
+        # Database values (Decimal, datetime) are not JSON; convert at the boundary.
+        memories = [
+            {
+                **m,
+                "confidence": None if m.get("confidence") is None else float(m["confidence"]),
+                "updated_at": m["updated_at"].isoformat() if hasattr(m.get("updated_at"), "isoformat") else m.get("updated_at"),
+            }
+            for m in repo.recall(principal.user_id, body.get("kind"))
+        ]
+        return {"action": "memory", "memories": memories}
 
     if op == "forget":
         memory_id = body.get("memory_id")
@@ -1133,6 +1183,21 @@ def handle_context(body: dict, principal: Principal, session: Session) -> dict[s
 # --------------------------------------------------------------------------
 # biological age calculator
 # --------------------------------------------------------------------------
+
+
+def _stored_bio_features(session: Session, user_id: str) -> tuple[dict[str, Any], Optional[str]]:
+    """Biological-age inputs already on the account, and the profile's sex."""
+    try:
+        features = HealthRepository(session, user_id).stored_features(date.today())
+        profile, _ = UserRepository(session).get_profile(user_id)
+    except Exception:  # filling in is a bonus; never fail the calculation for it
+        logger.warning("BIOAGE could not read stored features", exc_info=True)
+        return {}, None
+    if profile.weight_kg:
+        features["weight_kg"] = profile.weight_kg
+    if profile.height_cm:
+        features["height_cm"] = profile.height_cm
+    return features, (profile.sex or None)
 
 
 @action("biological_age_calculator")
@@ -1263,7 +1328,29 @@ def handle_biological_age_calculator(
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-        elif isinstance(features, dict) and features:
+        else:
+            # What the app sends wins; anything it leaves out is filled from
+            # what the account already holds, so a thin request is not a thin
+            # answer.
+            supplied = features if isinstance(features, dict) else {}
+            stage = "stored_features"
+            stored, stored_sex = _stored_bio_features(session, principal.user_id)
+            from packages.biological_age.parameter_validator import ALIASES
+
+            given = {ALIASES.get(str(k), str(k)) for k in supplied}
+            filled = {k: v for k, v in stored.items() if k not in given}
+            features = {**filled, **supplied}
+            gender = gender or stored_sex
+            if not features:
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        "provide either 'attachments' (a CSV/JSON file of daily "
+                        "wearable metrics) or 'features' (an object of biometric "
+                        "values, e.g. {\"activity_mean\": 8000, \"sleep_hours\": 7.5, "
+                        "\"resting_heart_rate\": 60, \"hrv\": 55})"
+                    ),
+                )
             stage = "calculate"
             try:
                 result = calculate_biological_age_from_features(
@@ -1273,17 +1360,7 @@ def handle_biological_age_calculator(
                 )
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-        else:
-            raise HTTPException(
-                status_code=400,
-                detail=(
-                    "provide either 'attachments' (a CSV/JSON file of daily "
-                    "wearable metrics) or 'features' (an object of biometric "
-                    "values, e.g. {\"activity_mean\": 8000, \"sleep_hours\": 7.5, "
-                    "\"resting_heart_rate\": 60, \"hrv\": 55})"
-                ),
-            )
+            result = {**result, "filled_from_account": sorted(filled)}
 
         if not result.get("can_predict", True):
             explanation = (result.get("explanations") or [
