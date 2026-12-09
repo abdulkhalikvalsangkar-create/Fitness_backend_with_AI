@@ -59,6 +59,15 @@ class EnqueueRetryTests(unittest.TestCase):
             {"r": json.dumps(result), "j": job_id},
         )
 
+    def _mark_failed(self, job_id: str) -> None:
+        # Mirrors JobRepository.fail()'s terminal branch: no result at all,
+        # only an error -- a job that exhausted its retries without ever
+        # succeeding.
+        self.session.execute(
+            text("UPDATE job SET status = 'failed', error = 'provider timeout', result = NULL WHERE job_id = :j"),
+            {"j": job_id},
+        )
+
     def test_a_rejected_result_is_reused_by_default(self) -> None:
         """Existing behaviour, unchanged when the caller asks for nothing
         special: any prior row for the key, whatever it concluded, is
@@ -119,6 +128,31 @@ class EnqueueRetryTests(unittest.TestCase):
             text("SELECT status FROM job WHERE job_id = :j"), {"j": first}
         ).scalar()
         self.assertEqual(status, "succeeded")
+
+    def test_a_failed_job_is_always_rearmed_even_without_retry_param(self) -> None:
+        """A job that exhausted its retries never produced a usable result —
+        there is nothing to protect, so it is always re-armed, even for a
+        caller that never passes retry_if_result_status. Without this, one
+        transient provider timeout permanently strands a token: every later
+        rescan's enqueue call hands back the same dead 'failed' row, and the
+        worker correctly shows 0 jobs because nothing new was ever queued."""
+        first = self.repo.enqueue(
+            JobType.CHEMICAL_RESEARCH, {"token": "627"}, idempotency_key="chem:627"
+        )
+        self._mark_failed(first)
+
+        second = self.repo.enqueue(
+            JobType.CHEMICAL_RESEARCH, {"token": "627"}, idempotency_key="chem:627"
+        )
+
+        self.assertEqual(first, second, "same row re-armed, not a new job")
+        row = self.session.execute(
+            text("SELECT status, error, attempts FROM job WHERE job_id = :j"),
+            {"j": first},
+        ).mappings().first()
+        self.assertEqual(row["status"], "queued")
+        self.assertIsNone(row["error"])
+        self.assertEqual(row["attempts"], 0)
 
 
 if __name__ == "__main__":

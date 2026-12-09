@@ -70,9 +70,46 @@ class ResearchChemicalTests(unittest.TestCase):
             etl_cls.return_value.review.return_value = True
             result = handlers_mod.research_chemical(self._ctx("Citric Acid"))
 
-        etl_cls.return_value.ingest.assert_called_once_with("Citric Acid", with_evidence=True)
+        etl_cls.return_value.ingest.assert_called_once_with(
+            "Citric Acid", with_evidence=True, e_number=None
+        )
         self.assertEqual(result["status"], "published")
         self.assertEqual(result["chemical_id"], "citric_acid")
+
+    def test_a_bare_e_number_token_is_passed_through_to_ingest(self) -> None:
+        """A bare '627' IS the E-number by definition -- without this, a
+        newly-researched additive is written with no e_number at all and
+        _is_additive() in templates.py has nothing to key on, even once
+        correctly identified."""
+        outcome = EtlOutcome(chemical_id="disodium_guanylate", created=True)
+        with mock.patch.object(
+            IngredientVerifier,
+            "verify",
+            return_value=IngredientVerdict(is_ingredient=True, canonical_name="Disodium Guanylate"),
+        ), mock.patch("packages.etl.chemical.ChemicalEtl") as etl_cls:
+            etl_cls.return_value.ingest.return_value = outcome
+            etl_cls.return_value.review.return_value = True
+            handlers_mod.research_chemical(self._ctx("627"))
+
+        etl_cls.return_value.ingest.assert_called_once_with(
+            "Disodium Guanylate", with_evidence=True, e_number="E627"
+        )
+
+    def test_a_bare_e_number_token_with_no_pubchem_match_still_gets_e_number(self) -> None:
+        failed_outcome = EtlOutcome(chemical_id="some_additive", error="PubChem has no compound")
+        with mock.patch.object(
+            IngredientVerifier,
+            "verify",
+            return_value=IngredientVerdict(is_ingredient=True, canonical_name="Some Additive"),
+        ), mock.patch("packages.etl.chemical.ChemicalEtl") as etl_cls, mock.patch(
+            "packages.storage.repositories.chemicals.ChemicalRepository"
+        ) as repo_cls:
+            etl_cls.return_value.ingest.return_value = failed_outcome
+            etl_cls.return_value.review.return_value = True
+            handlers_mod.research_chemical(self._ctx("331"))
+
+        kwargs = repo_cls.return_value.upsert_chemical.call_args.kwargs
+        self.assertEqual(kwargs["e_number"], "E331")
 
     def test_no_pubchem_match_writes_minimal_identified_record(self) -> None:
         """A bare category term ('natural flavouring') PubChem has no single

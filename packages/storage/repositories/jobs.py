@@ -68,6 +68,14 @@ class JobRepository:
         """Returns the job id. With an idempotency key, a repeat enqueue
         returns the existing job instead of creating a duplicate.
 
+        A job that ended as `failed` (exhausted its retries without ever
+        succeeding) is always re-armed regardless of `retry_if_result_status`
+        — by definition it never produced a usable result, so there is no
+        "resolved for good" outcome to protect, and leaving it stuck
+        permanently stranded a token on one bad run (a transient provider
+        timeout, say) with the next scan's worker log showing 0 jobs forever
+        after, no matter how many times the product was rescanned.
+
         `retry_if_result_status`: a job type's own "succeeded" can still mean
         "inconclusive" rather than "resolved for good" — chemical research
         rejecting a token as not a real ingredient, say. When the existing
@@ -83,8 +91,8 @@ class JobRepository:
                 {"k": idempotency_key},
             ).mappings().first()
             if existing:
-                stale = False
-                if retry_if_result_status and existing["status"] in ("succeeded", "failed", "cancelled"):
+                stale = existing["status"] in ("failed", "cancelled")
+                if not stale and retry_if_result_status and existing["status"] == "succeeded":
                     result = _loads(existing["result"]) or {}
                     stale = result.get("status") in retry_if_result_status
 

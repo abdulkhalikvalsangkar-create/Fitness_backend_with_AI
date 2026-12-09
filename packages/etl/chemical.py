@@ -91,8 +91,18 @@ class ChemicalEtl:
         self.literature = EuropePMCConnector()
         self.kb_version = get_settings().kb_version
 
-    def ingest(self, name: str, *, with_evidence: bool = True) -> EtlOutcome:
-        """Build or refresh one dossier."""
+    def ingest(
+        self, name: str, *, with_evidence: bool = True, e_number: Optional[str] = None
+    ) -> EtlOutcome:
+        """Build or refresh one dossier.
+
+        `e_number` is an explicit override for when the caller already knows
+        it from the label text itself (a bare INS/E-number token) — PubChem's
+        own data for a compound does not reliably carry its E-number, so
+        without this, a newly-researched additive like Disodium Guanylate
+        (INS 627) would be written with no `e_number` at all and never be
+        classified as an additive even once correctly identified.
+        """
         outcome = EtlOutcome()
         clean_name = name.strip()
         if not clean_name:
@@ -143,6 +153,7 @@ class ChemicalEtl:
             inci_name=display_source.upper(),
             display_name=display_source.title(),
             cas=cas,
+            e_number=e_number,
             formula=properties.get("MolecularFormula"),
             chem_class=None,
             functions=[],

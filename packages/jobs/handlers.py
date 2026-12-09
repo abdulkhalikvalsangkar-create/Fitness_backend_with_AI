@@ -334,9 +334,15 @@ def research_chemical(ctx: JobContext) -> dict[str, Any]:
     from packages.chains.ingredient_verify import IngredientVerifier
     from packages.chains.providers import is_configured
     from packages.etl.chemical import ChemicalEtl
+    from packages.product.resolver import extract_identifiers
     from packages.storage.repositories.chemicals import ChemicalRepository
 
     token = ctx.require("token")
+    # A bare "627"/"331(iii)"-style token IS the E-number, by definition an
+    # additive — without this, a newly-researched additive is written with
+    # no e_number at all and never classified as one (`_is_additive()` in
+    # templates.py has nothing to key on), even once correctly identified.
+    detected_e_number = extract_identifiers(str(token)).get("e_number")
     review_mode = (
         AdminSettingRepository(ctx.session).get("review_status_control_of_product") or "manual"
     ).strip().lower()
@@ -358,7 +364,7 @@ def research_chemical(ctx: JobContext) -> dict[str, Any]:
 
     canonical = verdict.canonical_name.strip() or str(token)
     etl = ChemicalEtl(ctx.session)
-    outcome = etl.ingest(canonical, with_evidence=True)
+    outcome = etl.ingest(canonical, with_evidence=True, e_number=detected_e_number)
 
     if not outcome.ok:
         if not outcome.chemical_id:
@@ -376,6 +382,7 @@ def research_chemical(ctx: JobContext) -> dict[str, Any]:
         chemicals.upsert_chemical(
             chemical_id=outcome.chemical_id,
             display_name=canonical.title(),
+            e_number=detected_e_number,
             review_status="draft",
         )
         chemicals.add_synonym(outcome.chemical_id, canonical, kind="synonym")

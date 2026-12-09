@@ -556,6 +556,13 @@ def product_blocks(analysis: "ProductAnalysis") -> list[AnswerBlock]:
                 "restricted_in": hazard.restricted_in if hazard else [],
                 "caveat": hazard.concentration_caveat if hazard else None,
                 "rules_fired": hazard.rule_ids if hazard else [],
+                # Classification flags, computed with the exact same
+                # functions that build the chemicals[]/additives[] lists
+                # below — so a client filtering rows[] by these flags always
+                # agrees with those two lists, rather than cross-referencing
+                # three separate arrays by position/chemical_id itself.
+                "is_chemical": bool(hazard) and _has_hazard_signal(hazard),
+                "is_additive": bool(hazard) and _is_additive(hazard),
                 # Keyed on position, not chemical_id. Unresolved ingredients
                 # all share an empty chemical_id, so keying on it rendered one
                 # ingredient's allergy warning against every unresolved row.

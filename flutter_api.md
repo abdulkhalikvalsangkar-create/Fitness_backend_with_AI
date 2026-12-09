@@ -126,6 +126,25 @@ Read this section first — it's the reason this file exists.
     the barcode pipeline. `product.barcode` on a label-scan response comes
     only from the `barcode` you send in the request body (§5.2 below) —
     never from decoding the photo.
+15. **(2026-12-09) `explain_1`/`pros_cons_1` text is now written for a reader
+    with no scientific background — no change to the wire shape, just
+    plainer wording.** Phrases like "hazard level", "personal flag", "IARC
+    group N" and "endocrine disruptor" no longer appear literally in
+    `overall`/`pros`/`cons`; they're translated into plain sentences (e.g.
+    "not enough is known about this one yet" instead of "hazard level:
+    unknown"). If your copy ever parsed these fields for specific keywords,
+    it shouldn't have been — but worth checking.
+16. **(2026-12-09) Two things on the Ingredients/Chemicals/Additives split:**
+    - Reminder, not a change: the Ingredients tab must render `rows`, not
+      `chemicals`/`additives`. See the warning in §4's `ingredient_table`
+      data section — seen live where a scan's Ingredients tab showed only
+      the `chemicals`+`additives` count instead of the full panel.
+    - New fields `is_chemical`/`is_additive` on every row in `rows[]` —
+      previously the only way to know whether a specific ingredient counted
+      as a chemical or an additive was to check whether it also appeared in
+      the separate `chemicals[]`/`additives[]` arrays (by `position` or
+      `chemical_id`). Now each row says so directly. See §4's `rows[]`
+      section for the exact semantics.
 
 ---
 
@@ -1695,6 +1714,16 @@ rather than being forced into one. It never appears in neither if it is
 hazard-flagged or E-numbered; a plain ingredient with no hazard signal and no
 additive function (e.g. "Water", "Wheat Flour") appears only in `rows`.
 
+⚠️ **(2026-12-09) If the Ingredients tab ever shows fewer rows than
+`totals.ingredients`, that screen is reading `chemicals`/`additives` instead
+of `rows`.** `chemicals` and `additives` are deliberately small, filtered
+subsets — a product where most ingredients genuinely are additives (true for
+some snack panels) can make them look like "the list," but they are never
+the source for an "all ingredients" screen. The Ingredients tab must always
+render every entry in `rows` (its length is `totals.ingredients`); the
+Chemicals and Additives tabs are separate, smaller views built from the
+*same* response, not a replacement for it.
+
 #### `rows[]` — the full panel
 
 ```jsonc
@@ -1716,9 +1745,22 @@ additive function (e.g. "Water", "Wheat Flour") appears only in `rows`.
   "restricted_in": [],
   "caveat": null,
   "rules_fired": [],
+  "is_chemical": false,                // (2026-12-09) true for exactly the items also in chemicals[]
+  "is_additive": false,                // (2026-12-09) true for exactly the items also in additives[]
   "personal_flags": ["contains groundnut, which is the same allergen as your declared peanuts"]
 }
 ```
+
+**`is_chemical`/`is_additive` (added 2026-12-09)** answer your "chemical or
+additive" question directly on each row — no need to cross-reference
+`chemicals[]`/`additives[]` by `position`/`chemical_id` to tag or filter a
+row in the Ingredients tab. They're computed with the exact same rule that
+builds those two lists, so filtering `rows` by these flags always produces
+the identical set `chemicals[]`/`additives[]` already give you — use
+whichever is more convenient for a given screen; they will never disagree.
+A row can have both `true` (same substance is both), both `false` (a plain
+ingredient like "Water"), or unresolved (always both `false` — nothing is
+classified until it's identified).
 
 **`personal_flags` is the most important field on the screen** — user-specific
 and safety-critical. Sort flagged rows to the top and make them unmissable.

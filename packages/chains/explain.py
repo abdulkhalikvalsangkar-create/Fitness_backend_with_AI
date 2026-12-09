@@ -80,7 +80,32 @@ sentence, up to 5 each:
   product's name, brand or category.
 - Either list may be empty (e.g. no cons at all for an entirely clean panel).
 
-Write British English, second person, calm and factual."""
+Write for someone with no scientific, medical or regulatory background --
+the words below are field names in the data you're given, not words to say
+to this reader. Translate them every time, in both `overall` and
+`pros`/`cons`:
+- Never write "hazard level", "personal flag", "finding(s)", "flagged", or
+  "assertion" as literal terms. Say what it actually means instead: "nothing
+  here raises a concern", "this one's worth noting for you specifically",
+  "not enough is known about this one yet" (for an unknown hazard level,
+  never call it "unknown" bare -- say there isn't enough information on it).
+- Never state an "IARC group" number or name IARC. If a finding carries one,
+  say in plain words what it means for a reader (e.g. a substance health
+  authorities classify as a possible or probable cancer risk) without
+  naming the classification system or inventing a certainty the group
+  number doesn't support -- Group 1 is a known risk, 2A/2B are possible or
+  probable, never blur that distinction.
+- Never say "endocrine disruptor" bare -- say it may interfere with the
+  body's hormones.
+- Say which country something is banned or restricted in, plainly, rather
+  than citing a jurisdiction code.
+- No bullet-point data dumps and no restating of numeric IDs, review
+  statuses or internal field names. Write complete, ordinary sentences a
+  family member with no chemistry background would read in one pass and
+  understand immediately.
+
+Write British English, second person, calm and factual -- friendly and
+conversational, not clinical."""
 
 
 class ProductExplainer(Chain):
