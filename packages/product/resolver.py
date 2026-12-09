@@ -35,12 +35,19 @@ logger = logging.getLogger(__name__)
 
 _CAS = re.compile(r"\b(\d{2,7})-(\d{2})-(\d)\b")
 _EC = re.compile(r"\b(\d{3})-(\d{3})-(\d)\b")
-#  E-numbers are not all 3 digits: the 1000s (E1200s glazing agents, E1400s
+# The EU "E" number and the Codex "INS" number are the same underlying,
+# finite, standardised numbering system (INS 330 *is* E330) — not an
+# open-ended format needing a new regex clause every time a label spells it
+# differently. Covering both prefixes, with or without the separator label
+# printers do or don't bother with, closes that off in one place rather
+# than as a running patch:
+#   E211, E 211, E-211, E330, E150a, E1422          (EU style)
+#   INS 330, INS330, INS-330, ins.330, INS 1422     (Codex/FSSAI style)
+# Not all E-numbers are 3 digits: the 1000s (E1200s glazing agents, E1400s
 # modified starches, E1500s solvents...) are a standard, common category —
 # "STABILIZERS - E1422" (acetylated distarch adipate) was silently
-# unmatched here, since the deterministic ladder's own e_number rung
-# required exactly 3 digits.
-_E_NUMBER = re.compile(r"\b[eE]\s?(\d{3,4}[a-z]?)\b")
+# unmatched here when this only accepted exactly 3 digits.
+_E_NUMBER = re.compile(r"\b(?:ins|e)\.?\s?-?\s?(\d{3,4}[a-z]?)\b", re.IGNORECASE)
 # Indian/EU labels very often print the bare INS number with no "E" letter at
 # all ("Preservative (211)", "Acidity Regulator (330)" rather than "(E211)"/
 # "(E330)") — numerically the same system, just missing the prefix.
