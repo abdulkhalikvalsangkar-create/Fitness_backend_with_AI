@@ -951,6 +951,15 @@ def _complete_scan_jobs(
             for block in completed[0]["blocks"]
             if isinstance(block, dict) and block.get("text")
         ).strip()
+        # `blocks` is now in payload.blocks above, and `analysis` is the same
+        # ingredients/hazards data again in a different shape — echoing both
+        # back under scan_job_results too roughly doubled response size for
+        # no reason. Restaurant jobs carry neither key (see docstring), so
+        # this is a no-op for them — they still get their full result.
+        completed = [
+            {k: v for k, v in job.items() if k not in ("blocks", "analysis")}
+            for job in completed
+        ]
     result["pending_jobs"] = []
     result["scan_job_results"] = completed
     # The finished parent job re-ran the analysis with the researched

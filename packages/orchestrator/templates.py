@@ -401,6 +401,14 @@ def _item_reason(hazard: HazardFinding, flags: list[PersonalFlag]) -> str:
         parts.append(f"restricted in {', '.join(hazard.restricted_in)}")
     if hazard.allergen_flag:
         parts.append("declarable allergen")
+    if hazard.ghs_codes:
+        # A hazard_level of moderate/high/avoid with no function, IARC group,
+        # endocrine flag, banned/restricted jurisdiction or allergen flag set
+        # can still be driven purely by GHS classification codes — without
+        # this, that case fell through to "no concerns on record", flatly
+        # contradicting an "avoid"/"caution" status the app prints right
+        # next to it.
+        parts.append(f"flagged hazard classification: {', '.join(hazard.ghs_codes)}")
 
     if parts:
         return ", ".join(parts)
