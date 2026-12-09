@@ -1,17 +1,24 @@
-"""One-off repair: a research job whose token was a bare INS/E-number (e.g.
-"330") published a real chemical dossier successfully, but only ever
-recorded the canonical name ("Citric Acid") as a searchable synonym - never
-the bare token itself. Fixed going forward in packages/jobs/handlers.py
-(research_chemical's success path now also records the raw token); this
-repairs the handful of jobs that already ran before that fix, so entries
-like "330"/"331" stop showing as unresolved on every future scan despite
-already having a published dossier.
+"""One-off repair: research_chemical()'s success path used to only ever
+record the *canonical* name (e.g. "Citric Acid") as a searchable synonym on
+a newly-published dossier -- never the raw text actually printed on the
+label ("330", "STABILIZERS - E1422", ...). So a dossier could publish
+successfully and still show as unresolved on every later scan, because
+nothing links the exact label text to it. Also, the E/INS-number regex used
+to miss 4-digit codes and the "INS" prefix, so dossiers researched before
+that fix landed never got an `e_number` recorded either, even when the
+token clearly was one -- affecting the Chemicals/Additives tab
+classification (is_chemical/is_additive) as well as resolution via the
+e_number ladder rung.
+
+Both gaps are fixed going forward in packages/jobs/handlers.py and
+packages/product/resolver.py; this repairs every job that already ran
+before those fixes existed, whatever the token looked like -- not just
+bare numbers.
 
     python scripts/repair_bare_number_synonyms.py
 
-Idempotent and safe to re-run: add_synonym() is an upsert, and this only
-ever reads job rows whose idempotency_key starts with "chem:" and writes
-chemical_synonym rows for the bare-number ones among them.
+Idempotent and safe to re-run: add_synonym()/upsert_chemical() are upserts,
+and this only ever reads job rows whose idempotency_key starts with "chem:".
 """
 
 from __future__ import annotations
@@ -24,6 +31,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from sqlalchemy import text  # noqa: E402
 
+from packages.product.chem_cache import invalidate  # noqa: E402
+from packages.product.resolver import extract_identifiers  # noqa: E402
 from packages.storage.db import session_scope  # noqa: E402
 from packages.storage.repositories.chemicals import ChemicalRepository  # noqa: E402
 
@@ -39,12 +48,11 @@ def main() -> int:
         ).mappings().all()
 
         repo = ChemicalRepository(session)
-        repaired = 0
+        repaired_synonyms = 0
+        repaired_e_numbers = 0
+
         for row in rows:
             token = row["idempotency_key"].removeprefix("chem:")
-            # Only bare 3-4 digit INS/E-number tokens hit this gap.
-            if not (token.isdigit() and 3 <= len(token) <= 4):
-                continue
 
             raw_result = row["result"]
             if isinstance(raw_result, dict):
@@ -59,10 +67,33 @@ def main() -> int:
                 continue
 
             repo.add_synonym(chemical_id, token, kind="synonym")
-            print(f"repaired: chem:{token} -> {chemical_id}")
-            repaired += 1
+            repaired_synonyms += 1
+            print(f"synonym: chem:{token} -> {chemical_id}")
 
-        print(f"done. {repaired} synonym(s) added/confirmed.")
+            e_number = extract_identifiers(token).get("e_number")
+            if e_number:
+                # upsert_chemical() writes a whole dossier, not one field —
+                # several of its columns are unconditional replaces
+                # (functions, review_status, display_name), so calling it
+                # with only chemical_id/e_number would reset those as a side
+                # effect. A direct, narrow, NULL-guarded UPDATE touches only
+                # the one column this repair is actually about.
+                result_proxy = session.execute(
+                    text(
+                        "UPDATE chemical SET e_number = :e_number "
+                        "WHERE chemical_id = :chemical_id AND e_number IS NULL"
+                    ),
+                    {"chemical_id": chemical_id, "e_number": e_number},
+                )
+                if result_proxy.rowcount:
+                    invalidate()
+                    repaired_e_numbers += 1
+                    print(f"e_number: {chemical_id} -> {e_number}")
+
+        print(
+            f"done. {repaired_synonyms} synonym(s), "
+            f"{repaired_e_numbers} e_number(s) added/confirmed."
+        )
     return 0
 
 
