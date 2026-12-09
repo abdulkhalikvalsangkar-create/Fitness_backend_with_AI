@@ -35,7 +35,12 @@ logger = logging.getLogger(__name__)
 
 _CAS = re.compile(r"\b(\d{2,7})-(\d{2})-(\d)\b")
 _EC = re.compile(r"\b(\d{3})-(\d{3})-(\d)\b")
-_E_NUMBER = re.compile(r"\b[eE]\s?(\d{3}[a-z]?)\b")
+#  E-numbers are not all 3 digits: the 1000s (E1200s glazing agents, E1400s
+# modified starches, E1500s solvents...) are a standard, common category —
+# "STABILIZERS - E1422" (acetylated distarch adipate) was silently
+# unmatched here, since the deterministic ladder's own e_number rung
+# required exactly 3 digits.
+_E_NUMBER = re.compile(r"\b[eE]\s?(\d{3,4}[a-z]?)\b")
 # Indian/EU labels very often print the bare INS number with no "E" letter at
 # all ("Preservative (211)", "Acidity Regulator (330)" rather than "(E211)"/
 # "(E330)") — numerically the same system, just missing the prefix.
