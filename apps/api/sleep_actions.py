@@ -25,6 +25,9 @@ from packages.storage.repositories.sleep import SleepRepository
 from packages.storage.repositories.users import UserRepository
 
 MAX_SYNC_DAYS = 90
+# Same source as the old `sync` uses for Health Connect data, so a sleep value
+# overwrites the older row for that day instead of sitting beside it.
+METRIC_SOURCE = "health_connect"
 MAX_SESSIONS = 300
 MAX_STAGES = 500
 _ALARM_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
@@ -250,9 +253,9 @@ def handle_sleep_sync(body: dict, principal: Principal, session: Session) -> dic
             repo.set_habit(day, key, answer, "auto")
         # Keep the dashboard, recovery score and assistant on the same data.
         if "time_asleep_mins" in values and hours is not None:
-            health.record_metric("sleep_hours", hours, "h", measured_on=day, source="wearable")
+            health.record_metric("sleep_hours", hours, "h", measured_on=day, source=METRIC_SOURCE)
         if values.get("synced_score") is not None:
-            health.record_metric("sleep", values["synced_score"], "score", measured_on=day, source="wearable")
+            health.record_metric("sleep", values["synced_score"], "score", measured_on=day, source=METRIC_SOURCE)
 
     # A night affects the balance of the following week, so refresh those rows.
     settings = repo.settings()
@@ -336,5 +339,11 @@ def handle_sleep_summary(body: dict, principal: Principal, session: Session) -> 
         **maths.schedule(settings["wake_alarm_time"], plan["needed"], eff),
         "bank_nights": plan["breakdown"],
         "habits_today": {h["habit_key"]: bool(h["habit_value"]) for h in journal if h["log_date"] == on},
+        # The evening before this morning: what affected the night just slept.
+        "habits_last_night": {
+            h["habit_key"]: bool(h["habit_value"])
+            for h in journal
+            if h["log_date"] == on - timedelta(days=1)
+        },
         "what_affected_sleep": maths.habit_impacts(journal, scores, on),
     }

@@ -884,6 +884,22 @@ something triggered from an inferred suggestion.
 
 ---
 
+### 4.4a Value limits on `sync` (400 when outside)
+
+`profile.weight_kg` 25–400, `profile.height_cm` 80–250; metrics: `weight` 25–400 kg
+(lb is converted), `body_fat` 3–70 %, `steps` 0–100000, `spo2` 50–100, `rhr` 20–200,
+`hrv` 1–500, `sleep_hours` 0–24. Outside → HTTP 400 with the field named. Validate in the app too.
+
+### 4.4b `dashboard.history` — a run of days in one call
+
+Request: `{"action":"dashboard.history","days":30,"date":"2026-12-09"}` (`days` 1–90, default 30; `date` optional).
+Response: `{"action":"dashboard.history","from":"...","to":"...","history":[{"date":"2026-11-10","recovery":{"value":72,"source":"calculated"},"strain":{...},"sleep":{...}}]}` oldest first.
+Use this for the 30-day chart instead of 30 `dashboard` calls.
+
+`biological_age_calculator`: anything you leave out of `features` is filled from the account
+(7-day sleep/RHR/HRV averages, recovery, strain, weight, height, sex); the response lists them in `filled_from_account`.
+`sleep.sync` now stores under source `health_connect`, so there is one `sleep_hours` per day.
+
 ### 4.5 `biological_age_calculator` — ⚠️ biological age, read the caveat
 
 A single "missing-aware" Linear Regression model: it accepts any subset of
@@ -1494,6 +1510,7 @@ habit happened.
   "bank_nights": [{ "date": "2026-12-05", "weight": 1.0, "diff_mins": -94,
                     "time_asleep_mins": 386, "nap_mins": 0 }],
   "habits_today": { "late_dinner": true },
+  "habits_last_night": { "caffeine_after_2pm": true },
   "what_affected_sleep": [{ "habit_key": "late_dinner", "label": "Late dinner",
     "status": "unlocked", "impact_percent": -11, "yes_count": 12, "no_count": 18,
     "days_remaining": 0, "significant": true }] }

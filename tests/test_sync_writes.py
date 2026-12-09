@@ -99,3 +99,22 @@ class SyncWriteTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MemoryListTests(unittest.TestCase):
+    """`memory list` returned database types the JSON response cannot encode."""
+
+    def test_memory_list_can_be_sent_as_json(self) -> None:
+        from datetime import datetime
+        from decimal import Decimal
+
+        from fastapi.responses import JSONResponse
+
+        row = {"id": 7, "kind": "dietary_restriction", "value": "vegetarian",
+               "confidence": Decimal("1.000"), "updated_at": datetime(2026, 12, 9, 10, 30)}
+        with mock.patch.object(actions, "ConversationRepository") as repo:
+            repo.return_value.recall.return_value = [row]
+            result = actions.handle_memory({"op": "list", "kind": "dietary_restriction"}, ME, None)
+        JSONResponse(content={"success": True, **result})  # raised TypeError before the fix
+        self.assertEqual(result["memories"][0]["confidence"], 1.0)
+        self.assertEqual(result["memories"][0]["updated_at"], "2026-12-09T10:30:00")

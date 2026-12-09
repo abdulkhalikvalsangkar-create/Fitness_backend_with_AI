@@ -95,12 +95,19 @@ def recovery_score(
     return round(_clamp(result, 0, 100), 1), [name for name, _, _ in components]
 
 
+# Which source wins when two report the same metric for the same day.
+SOURCE_RANK = {"health_connect": 4, "healthconnect": 4, "wearable": 3, "manual": 2, "chat": 1}
+
+
+def source_rank(source: Any) -> int:
+    return SOURCE_RANK.get(str(source or "").lower(), 0)
+
+
 def _preferred(points: Iterable[dict[str, Any]], metric: str, on: date) -> Optional[dict[str, Any]]:
     matches = [p for p in points if p.get("metric") == metric and p.get("measured_on") == on]
     if not matches:
         return None
-    source_rank = {"health_connect": 4, "healthconnect": 4, "wearable": 3, "manual": 2, "chat": 1}
-    return max(matches, key=lambda p: source_rank.get(str(p.get("source") or "").lower(), 0))
+    return max(matches, key=lambda p: source_rank(p.get("source")))
 
 
 def _value(points: Iterable[dict[str, Any]], metric: str, on: date) -> Optional[float]:
@@ -119,20 +126,19 @@ def _baseline(points: list[dict[str, Any]], metric: str, before: date, days: int
     return sum(usable) / len(usable) if usable else None
 
 
-def build_dashboard(
-    *,
-    on: date,
+def _daily_scores(
     metric_points: list[dict[str, Any]],
     activity_days: dict[date, dict[str, float]],
-) -> dict[str, Any]:
-    """Build current dashboard scores plus an inclusive seven-day history."""
-    history: list[dict[str, Any]] = []
-    daily: dict[date, dict[str, Any]] = {}
+    first: date,
+    last: date,
+) -> dict[date, dict[str, Any]]:
+    """Scores for every day from `first` to `last`, oldest first.
 
-    # Calculate oldest-first because today's recovery uses yesterday's strain.
-    start = on - timedelta(days=6)
-    for offset in range(7):
-        day = start + timedelta(days=offset)
+    Oldest first because a day's recovery uses the day before's strain.
+    """
+    daily: dict[date, dict[str, Any]] = {}
+    for offset in range((last - first).days + 1):
+        day = first + timedelta(days=offset)
         sleep_point = _preferred(metric_points, "sleep", day)
         direct_sleep = _number(sleep_point.get("value")) if sleep_point else None
         sleep_unit = str(sleep_point.get("unit") or "").strip().lower() if sleep_point else ""
@@ -182,8 +188,27 @@ def build_dashboard(
             "sleep_source": sleep_source,
             "recovery_inputs": recovery_inputs,
         }
-        history.append({"date": day.isoformat(), "score": calculated_recovery, "source": recovery_source})
+    return daily
 
+
+def build_dashboard(
+    *,
+    on: date,
+    metric_points: list[dict[str, Any]],
+    activity_days: dict[date, dict[str, float]],
+) -> dict[str, Any]:
+    """Build current dashboard scores plus an inclusive seven-day history."""
+    # One extra day at the start, so the oldest day shown has the strain of the
+    # day before it, the same as every other day.
+    daily = _daily_scores(metric_points, activity_days, on - timedelta(days=7), on)
+    history = [
+        {
+            "date": (on - timedelta(days=offset)).isoformat(),
+            "score": daily[on - timedelta(days=offset)]["recovery_score"],
+            "source": daily[on - timedelta(days=offset)]["recovery_source"],
+        }
+        for offset in range(6, -1, -1)
+    ]
     current = daily[on]
     body_fat_points = [p for p in metric_points if p.get("metric") == "body_fat" and p.get("measured_on") <= on]
     body_fat_point = max(body_fat_points, key=lambda p: p.get("measured_on"), default=None)
@@ -209,3 +234,28 @@ def build_dashboard(
             "source": body_fat_point.get("source") if body_fat_point else None,
         },
     }
+
+
+def build_history(
+    *,
+    on: date,
+    days: int,
+    metric_points: list[dict[str, Any]],
+    activity_days: dict[date, dict[str, float]],
+) -> list[dict[str, Any]]:
+    """Recovery, strain and sleep for each of the `days` days ending on `on`."""
+    daily = _daily_scores(metric_points, activity_days, on - timedelta(days=days), on)
+    result = []
+    for offset in range(days - 1, -1, -1):
+        day = on - timedelta(days=offset)
+        record = daily[day]
+        result.append(
+            {
+                "date": day.isoformat(),
+                **{
+                    name: {"value": record[f"{name}_score"], "source": record[f"{name}_source"]}
+                    for name in ("recovery", "strain", "sleep")
+                },
+            }
+        )
+    return result
