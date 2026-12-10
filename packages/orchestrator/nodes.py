@@ -432,13 +432,25 @@ def personal_agent(state: ConversationState, session: Session) -> ConversationSt
     blocks: list[AnswerBlock] = []
 
     if about_document and is_configured():
-        # No metric card and no tool evidence: the answer is about the file, so
-        # guard_out has no health-data spans to check it against either.
-        result = answer_about_document(state.input.text, context)
+        # A document question itself needs no tool (everything to answer it
+        # is already in the message), but "save this to my record" does — so
+        # the same user-scoped toolset is offered, bounded to a single tool
+        # round, not the full agent loop. See answer_about_document's own
+        # docstring for why it isn't the full loop by default.
+        toolset = HealthToolset(session, state.request.user_id, state.request.session_id)
+        result = answer_about_document(state.input.text, context, toolset=toolset)
         for completion in result.completions:
             state.telemetry.token_costs.append(completion.to_cost("document_answer"))
         if result.ok:
             blocks.append(templates.text_block("document_1", result.text))
+            if result.tools_used:
+                # A write actually happened: guard_out now has a claim to
+                # check the prose against, same as the full personal-agent
+                # path already does.
+                state.candidates.cache_hits.append(
+                    {"kind": "tool_evidence", "evidence": result.evidence_strings()}
+                )
+                logger.info("document answer used tools: %s", ", ".join(result.tools_used))
         else:
             state.flags.degraded_sources.append("model_provider")
             blocks.append(
@@ -492,7 +504,7 @@ def personal_agent(state: ConversationState, session: Session) -> ConversationSt
     )
     memory_summary = conversation.get_summary(state.request.session_id, state.request.user_id)
 
-    toolset = HealthToolset(session, state.request.user_id)
+    toolset = HealthToolset(session, state.request.user_id, state.request.session_id)
     result = PersonalAgent(toolset).run(
         state.input.text,
         context=context,

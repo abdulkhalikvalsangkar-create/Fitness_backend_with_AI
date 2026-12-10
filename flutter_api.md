@@ -145,6 +145,20 @@ Read this section first — it's the reason this file exists.
       the separate `chemicals[]`/`additives[]` arrays (by `position` or
       `chemical_id`). Now each row says so directly. See §4's `rows[]`
       section for the exact semantics.
+17. **(2026-12-10) `biological_age_calculator`'s response can now include
+    two new kinds of entries in `adjustments[]`: lifestyle (smoking/alcohol/
+    nutrition) and blood biomarkers (a 9-marker "PhenoAge" estimate).** The
+    `biological_age_calculator` request shape itself is unchanged — you do
+    not send anything new to get this. **A new action, `lifestyle.sync`,
+    now exists for onboarding/settings screens to set smoking/alcohol/
+    nutrition directly** (no more relying on chat for this one) — see
+    §4.5.1 for the exact fields and suggested onboarding copy. **Blood
+    biomarkers still have no app-facing write action** — that data is
+    still populated only through the chatbot (an internal tool call,
+    `save_lab_biomarkers`, after the user uploads a lab report or mentions
+    a value in chat). If product wants a manual lab-values entry screen
+    instead of relying on chat for that part, that's still new, unbuilt
+    work — flag it rather than assuming one exists. Full detail in §4.5.1.
 
 ---
 
@@ -1023,6 +1037,106 @@ weren't usable and why.
 | 422 | ran, but couldn't produce a prediction — nothing recognised besides age; provide at least one real measurement |
 | 503 | biological-age module unavailable on this deploy |
 | 500 | internal processing error, with a specific message and stage in `error` — not the generic `"internal error"` other actions return |
+
+#### 4.5.1 Lifestyle + biomarker layers (2026-12-10, lifestyle.sync added 2026-12-10) — ⚠️ read before building onboarding around this
+
+Two additive layers on top of the model above: a **lifestyle** layer
+(smoking, alcohol, nutrition — threshold-based, not part of the ML model)
+and a **biomarkers** layer (a 9-blood-marker "PhenoAge" estimate). Both are
+**optional and missing-aware** — a user with neither contributes nothing,
+and the response is byte-for-byte what it was before either existed.
+
+**The `biological_age_calculator` request itself never changes** for
+either layer — call it exactly as in §4.5. Whatever lifestyle/biomarker
+data the account has on file (from either path below) is picked up
+automatically. The response differs in two ways when it is:
+
+1. `predicted_biological_age` and `biological_age_advance` **already have
+   both layers' effect baked in** — do not re-apply anything from
+   `adjustments[]` yourself, it is shown for transparency/breakdown only,
+   not for you to add on top.
+2. `adjustments[]` (always present, usually `[]`) gains up to two entries:
+
+```jsonc
+"adjustments": [
+  { "layer": "lifestyle", "years": 1.8, "by_factor": { "smoking": 0.0, "alcohol": 1.8, "nutrition": 0.0 } },
+  { "layer": "biomarkers", "years": -0.6, "phenoage": 29.4 }
+]
+```
+
+**Lifestyle now has a dedicated write action — `lifestyle.sync` — built
+for exactly the onboarding-screen case:**
+
+```jsonc
+{
+  "action": "lifestyle.sync",
+  "smoking": { "years_active": 0 },
+  "alcohol": { "avg_drinks_per_week": 3 },
+  "nutrition": { "score": 62 }
+}
+```
+
+Send any subset of the three — a single onboarding screen that only asks
+about smoking can send just `smoking`. Response: `{"action": "lifestyle.sync", "written": {"smoking": {"years_active": 0}, ...}}` —
+`written` echoes back only what that call actually changed.
+
+**Within one factor, a field you don't send is left untouched, not
+blanked** — if the chatbot already stored `years_active` for this user
+from a conversation, and your onboarding screen later sends only
+`years_since_quit`, the stored `years_active` survives; only the fields
+you actually include change. So re-sending the same factor later (e.g. the
+user edits their answer in settings) only needs to include the field that
+changed.
+
+**Biomarkers still have no dedicated app action** — no `sync`-style write
+for the 9 blood markers exists yet; that table is populated only by the
+chatbot reading an uploaded lab report or a value mentioned in chat (via
+an internal tool call, not something the app calls). If product wants a
+manual lab-values entry screen instead of depending on chat, that is new,
+unbuilt work — say so rather than assuming it exists.
+
+**How to ask for each lifestyle factor (onboarding copy guidance):**
+
+- **Smoking** — ask as a flow, not one field: first "Have you ever smoked
+  or vaped?" (No → send `{"years_active": 0}` and stop there). If yes:
+  "Are you currently smoking/vaping, or did you quit?" then ask the
+  relevant numbers — currently smoking: *how many years* (`years_active`)
+  and *how much per day* (`intensity_per_day` — cigarettes/day, or a
+  vaping frequency+strength number); quit: the same two, plus *how many
+  years since quitting* (`years_since_quit`). Every numeric field here is
+  independently optional — if the user can answer "yes, currently" but
+  doesn't want to give an exact cigarette count, send `years_active` alone.
+- **Alcohol** — one question: "On average, how many standard drinks per
+  week?" A clear "I don't drink" maps to `{"avg_drinks_per_week": 0}` —
+  send the explicit 0, don't just skip the field; skipping means "unknown"
+  to the backend, not "none".
+- **Nutrition** — this is a 0–100 diet-quality score the app itself must
+  compute (from whatever food-logging/diet-quiz data the app already has)
+  and send as `score` — the backend does not derive it from raw food logs.
+  If the app has no such score for this user, **don't ask the user to
+  self-estimate a number out of 100** — just don't send `nutrition` at all
+  until a real score exists; this field is designed to be skippable for
+  exactly that reason.
+
+*Biomarkers — any subset of 9, each with a value and the unit it was
+measured in (the server converts units itself — never pre-convert before
+sending/saying it in chat):*
+
+| marker | canonical unit | other accepted units |
+|---|---|---|
+| Albumin | g/L | g/dL |
+| Creatinine | µmol/L | mg/dL |
+| Glucose | mmol/L | mg/dL |
+| CRP (hs-CRP) | mg/dL | mg/L, nmol/L |
+| Lymphocyte percent | % | — (an absolute count, e.g. 10^9/L, is a different quantity and is rejected, not converted) |
+| MCV | fL | — |
+| RDW | % (RDW-CV) | — (RDW-SD in fL is a different measurement and is rejected) |
+| ALP | U/L | IU/L |
+| WBC count | 1000 cells/µL (≡ 10^9/L) | a raw cells/µL count |
+
+Fewer than 5 of the 9 present → the biomarkers layer silently contributes
+nothing (no error, no partial entry in `adjustments[]`) — same
+missing-aware philosophy as the physiological model's own 12 inputs.
 
 ---
 
@@ -1925,6 +2039,7 @@ scan (scan_type=restaurant)  analyse a restaurant/place             multipart   
 upload                      store a file; get OCR text + reply    multipart      ✅
 sync                        push health data                      json           ✅ (see §4.4 gaps)
 biological_age_calculator    biological age, features dict or file  multipart/json ⚠️ see §4.5
+lifestyle.sync               smoking/alcohol/nutrition              json           ✅ see §4.5.1
 consent                     grant/revoke/list scopes               json           ✅
 context                     what the assistant currently knows     json           ✅
 history                     recent turns in a session              json           ✅

@@ -2,11 +2,12 @@
 
 One row per (user, factor) in `user_lifestyle_factor` — not a catalog, see
 docs/biological_age_habit_pipeline_plan.md Section 2.2 for why a flat table
-is enough here. Whichever source (the app's own form, or the chatbot after
-reading an uploaded report or a free-text mention) writes last simply
-overwrites the row for that factor; that overwrite *is* the entire
-conflict-resolution rule, same as `ConversationRepository.remember()`'s
-upsert for `user_memory`.
+is enough here. Two sources write here: the app's own `lifestyle.sync`
+action (apps/api/lifestyle_actions.py) and the chatbot's
+`save_lifestyle_factor` tool (packages/tools/health_tools.py). Either can
+set any subset of a factor's fields — `set_factor` merges into whatever is
+already stored, so one source filling in a field the other left blank
+never erases what the other already set.
 """
 
 from __future__ import annotations
@@ -60,24 +61,46 @@ class LifestyleRepository:
         source: str = "chat",
         confidence: float = 1.0,
     ) -> None:
+        """Merge `payload` into whatever is already stored for this factor —
+        a field left out is not touched, same "what's sent wins, what's
+        left out keeps its stored value" rule `HealthRepository.save_medical`
+        already uses for medical_report. This matters because two different
+        callers write here: the chatbot's `save_lifestyle_factor` tool and
+        the app's own `lifestyle.sync` action (apps/api/lifestyle_actions.py)
+        — one setting `years_active` today must not silently erase
+        `years_since_quit` the other set last month."""
         if factor not in KNOWN_FACTORS:
             raise ValueError(f"'{factor}' is not one of {KNOWN_FACTORS}")
-        self.session.execute(
+        existing = self.session.execute(
             text(
-                """
-                INSERT INTO user_lifestyle_factor (user_id, factor, payload, source, confidence)
-                VALUES (:uid, :factor, :payload, :source, :confidence)
-                ON DUPLICATE KEY UPDATE
-                    payload = VALUES(payload),
-                    source = VALUES(source),
-                    confidence = VALUES(confidence)
-                """
+                "SELECT payload FROM user_lifestyle_factor WHERE user_id = :uid AND factor = :factor"
             ),
-            {
-                "uid": self.user_id,
-                "factor": factor,
-                "payload": json.dumps(payload),
-                "source": source[:16],
-                "confidence": confidence,
-            },
-        )
+            {"uid": self.user_id, "factor": factor},
+        ).scalar()
+        merged = {**(_loads(existing) or {}), **payload}
+        params = {
+            "uid": self.user_id,
+            "factor": factor,
+            "payload": json.dumps(merged),
+            "source": source[:16],
+            "confidence": confidence,
+        }
+        # A manual UPDATE-or-INSERT, not `ON DUPLICATE KEY UPDATE` — that
+        # MySQL-only syntax doesn't run under SQLite, and this repository's
+        # own tests (and HealthRepository.save_nutrition_day, the same
+        # pattern) need to run there too.
+        updated = self.session.execute(
+            text(
+                "UPDATE user_lifestyle_factor SET payload = :payload, source = :source, "
+                "confidence = :confidence WHERE user_id = :uid AND factor = :factor"
+            ),
+            params,
+        ).rowcount
+        if not updated:
+            self.session.execute(
+                text(
+                    "INSERT INTO user_lifestyle_factor (user_id, factor, payload, source, confidence) "
+                    "VALUES (:uid, :factor, :payload, :source, :confidence)"
+                ),
+                params,
+            )

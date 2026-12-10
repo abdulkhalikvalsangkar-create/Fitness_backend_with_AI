@@ -26,6 +26,7 @@ from packages.biological_age.biomarker_validator import convert_and_validate_man
 from packages.storage.repositories.conversation import ConversationRepository
 from packages.storage.repositories.health import KNOWN_METRICS, HealthRepository
 from packages.storage.repositories.lifestyle import KNOWN_FACTORS, LifestyleRepository
+from packages.storage.repositories.pending_write import PendingWriteRepository
 
 logger = logging.getLogger(__name__)
 
@@ -154,14 +155,22 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "function": {
             "name": "save_lab_biomarkers",
             "description": (
-                "Save blood-test biomarker values read from an uploaded medical "
-                "report into the user's medical record. Only use this after reading "
-                "the report's extracted text as context — read each value AND the "
-                "exact unit the report itself used (e.g. 'mg/dL', 'mg/L', '10^9/L', "
-                "'cells/uL'); do not convert units yourself, this tool does that "
-                "deterministically. Pass only the biomarkers the report actually "
-                "contains — none are required, and a value with no matching unit "
-                "is rejected rather than guessed."
+                "STAGES (does not save) blood-test biomarker values read from an "
+                "uploaded medical report. Only use this after reading the report's "
+                "extracted text as context — read each value AND the exact unit the "
+                "report itself used (e.g. 'mg/dL', 'mg/L', '10^9/L', 'cells/uL'); do "
+                "not convert units yourself, this tool does that deterministically. "
+                "Pass only the biomarkers the report actually contains — none are "
+                "required, and a value with no matching unit is rejected rather than "
+                "guessed. Before calling this, check the report's stated name/age/sex "
+                "against what you know of this user and say so plainly if anything "
+                "looks inconsistent, and check that the document is actually a lab "
+                "report at all — refuse plainly, without staging anything, if it "
+                "clearly isn't. This call only STAGES the values and returns a "
+                "pending_token; nothing is written until the user explicitly confirms "
+                "in their own next message and you then call confirm_pending_write "
+                "with that token. Never call confirm_pending_write in the same turn "
+                "as this one."
             ),
             "parameters": {
                 "type": "object",
@@ -203,10 +212,14 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "function": {
             "name": "save_lifestyle_factor",
             "description": (
-                "Save one self-reported lifestyle factor the user mentioned in "
-                "chat: smoking, alcohol, or nutrition. Call once per factor. An "
-                "explicit 'never smoked' / 'never drinks' is a real answer — pass "
-                "0, do not just omit the field."
+                "STAGES (does not save) one self-reported lifestyle factor the user "
+                "mentioned in chat: smoking, alcohol, or nutrition. Call once per "
+                "factor. An explicit 'never smoked' / 'never drinks' is a real "
+                "answer — pass 0, do not just omit the field. This call only STAGES "
+                "the value and returns a pending_token; nothing is written until the "
+                "user explicitly confirms in their own next message and you then "
+                "call confirm_pending_write with that token. Never call "
+                "confirm_pending_write in the same turn as this one."
             ),
             "parameters": {
                 "type": "object",
@@ -237,6 +250,30 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "confirm_pending_write",
+            "description": (
+                "Actually performs a write that save_lab_biomarkers or "
+                "save_lifestyle_factor previously staged. Call this ONLY after the "
+                "user has explicitly confirmed, in their own message, that they want "
+                "the staged values saved — a token from earlier in the same turn is "
+                "not a confirmation. If the user declines or doesn't confirm, do not "
+                "call this; the staged data simply expires on its own."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "pending_token": {
+                        "type": "string",
+                        "description": "The exact pending_token returned by the staging call.",
+                    },
+                },
+                "required": ["pending_token"],
+            },
+        },
+    },
 ]
 
 
@@ -253,14 +290,20 @@ def _parse_date(value: Any) -> Optional[date]:
 
 
 class HealthToolset:
-    def __init__(self, session: Session, user_id: str) -> None:
+    def __init__(self, session: Session, user_id: str, session_id: Optional[str] = None) -> None:
         if not user_id:
             raise ValueError("HealthToolset requires a user_id")
         self.session = session
         self.user_id = user_id
+        # Scopes staged writes to one conversation (packages/storage/repositories
+        # /pending_write.py) so a confirmation token from one chat session can't
+        # be replayed from another. Falls back to a per-user bucket for the rare
+        # caller that doesn't have a real session id (e.g. an existing test).
+        self.session_id = session_id or f"no-session:{user_id}"
         self.repo = HealthRepository(session, user_id)
         self.conversation = ConversationRepository(session)
         self.lifestyle = LifestyleRepository(session, user_id)
+        self.pending = PendingWriteRepository(session, user_id)
         self.call_log: list[str] = []
 
     # -- dispatch ---------------------------------------------------------
@@ -279,6 +322,7 @@ class HealthToolset:
             "recall_memory": self.recall_memory,
             "save_lab_biomarkers": self.save_lab_biomarkers,
             "save_lifestyle_factor": self.save_lifestyle_factor,
+            "confirm_pending_write": self.confirm_pending_write,
         }.get(name)
 
         if handler is None:
@@ -492,9 +536,11 @@ class HealthToolset:
     }
 
     def save_lab_biomarkers(self, report_date: Optional[str] = None, **kwargs: Any) -> dict[str, Any]:
-        """Never writes a raw value straight through: every value is unit-
-        converted and range-checked by biomarker_validator first (the model
-        only ever supplies the number and the unit it read, never SQL)."""
+        """Never writes a raw value straight through, in two ways: every
+        value is unit-converted and range-checked by biomarker_validator
+        first (the model only ever supplies the number and the unit it
+        read, never SQL), and even a fully valid result is only STAGED —
+        see confirm_pending_write for why nothing is written here."""
         parsed_date = date.today()
         if report_date:
             parsed_date = _parse_date(report_date)
@@ -512,12 +558,28 @@ class HealthToolset:
             return {"error": "no biomarker values supplied"}
 
         result = convert_and_validate_many(markers)
-        if result["accepted"]:
-            self.repo.save_medical(parsed_date, result["accepted"])
+        if not result["accepted"]:
+            return {"report_date": str(parsed_date), "staged": False, "rejected": result["errors"]}
+
+        summary = f"lab biomarkers for {parsed_date}: " + ", ".join(
+            f"{k}={v}" for k, v in result["accepted"].items()
+        )
+        token = self.pending.stage(
+            self.session_id,
+            "save_lab_biomarkers",
+            {"report_date": str(parsed_date), "values": result["accepted"]},
+            summary,
+        )
         return {
+            "staged": True,
+            "pending_token": token,
             "report_date": str(parsed_date),
-            "saved": result["accepted"],
+            "preview": result["accepted"],
             "rejected": result["errors"],
+            "instruction": (
+                "Not saved yet. Describe these values to the user and ask them to "
+                "confirm before calling confirm_pending_write with this token."
+            ),
         }
 
     _LIFESTYLE_FACTOR_FIELDS = {
@@ -537,5 +599,47 @@ class HealthToolset:
                 "error": f"no fields supplied for factor '{factor}'; expected one of {expected}"
             }
 
-        self.lifestyle.set_factor(factor, payload, source="chat", confidence=1.0)
-        return {"factor": factor, "saved": payload}
+        summary = f"{factor}: " + ", ".join(f"{k}={v}" for k, v in payload.items())
+        token = self.pending.stage(
+            self.session_id, "save_lifestyle_factor", {"factor": factor, "fields": payload}, summary
+        )
+        return {
+            "staged": True,
+            "pending_token": token,
+            "factor": factor,
+            "preview": payload,
+            "instruction": (
+                "Not saved yet. Describe this to the user and ask them to confirm "
+                "before calling confirm_pending_write with this token."
+            ),
+        }
+
+    def confirm_pending_write(self, pending_token: str) -> dict[str, Any]:
+        staged = self.pending.consume(self.session_id, pending_token)
+        if staged is None:
+            return {
+                "error": (
+                    "that confirmation token is invalid, already used, or expired — "
+                    "ask what to save again and stage it freshly before retrying"
+                )
+            }
+
+        tool_name = staged["tool_name"]
+        payload = staged["payload"]
+        if tool_name == "save_lab_biomarkers":
+            self.repo.save_medical(date.fromisoformat(payload["report_date"]), payload["values"])
+            return {
+                "confirmed": True,
+                "tool": tool_name,
+                "report_date": payload["report_date"],
+                "saved": payload["values"],
+            }
+        if tool_name == "save_lifestyle_factor":
+            self.lifestyle.set_factor(payload["factor"], payload["fields"], source="chat", confidence=1.0)
+            return {
+                "confirmed": True,
+                "tool": tool_name,
+                "factor": payload["factor"],
+                "saved": payload["fields"],
+            }
+        return {"error": f"unknown staged tool '{tool_name}'"}
