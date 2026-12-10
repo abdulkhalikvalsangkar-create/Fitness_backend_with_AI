@@ -36,7 +36,8 @@ class PendingWriteTests(unittest.TestCase):
             ))
             conn.execute(text(
                 "CREATE TABLE pending_write (token TEXT PRIMARY KEY, user_id TEXT, session_id TEXT, "
-                "tool_name TEXT, payload TEXT, summary TEXT, expires_at TIMESTAMP, consumed INTEGER)"
+                "tool_name TEXT, payload TEXT, summary TEXT, created_at TIMESTAMP, "
+                "expires_at TIMESTAMP, consumed INTEGER)"
             ))
         self.session = sessionmaker(bind=engine)()
         self.addCleanup(self.session.close)
@@ -127,6 +128,26 @@ class PendingWriteTests(unittest.TestCase):
         self.assertFalse(result["staged"])
         self.assertIn("albumin_g_per_l", result["rejected"])
         self.assertEqual(self.medical_rows(), [])
+
+    def test_a_fresh_stage_can_be_confirmed_immediately(self) -> None:
+        # Regression guard: created_at and expires_at must come from the
+        # same clock. A real deploy once had expires_at computed from
+        # Python's utcnow() while created_at used the DB's own
+        # CURRENT_TIMESTAMP(3) default — the two servers' clocks disagreed
+        # by about an hour, so expires_at ended up BEFORE created_at and
+        # every row looked already-expired the instant it was staged.
+        ts = self.toolset()
+        staged = ts.execute("save_lifestyle_factor", {"factor": "nutrition", "score": 70})
+        row = self.session.execute(
+            text("SELECT created_at, expires_at FROM pending_write WHERE token = :t"),
+            {"t": staged["pending_token"]},
+        ).mappings().first()
+        created = datetime.fromisoformat(row["created_at"]) if isinstance(row["created_at"], str) else row["created_at"]
+        expires = datetime.fromisoformat(row["expires_at"]) if isinstance(row["expires_at"], str) else row["expires_at"]
+        self.assertGreater(expires, created)
+
+        confirmed = ts.execute("confirm_pending_write", {"pending_token": staged["pending_token"]})
+        self.assertTrue(confirmed["confirmed"])
 
 
 if __name__ == "__main__":

@@ -138,6 +138,7 @@ class Router:
         locale: str = "en",
         has_attachments: bool = False,
         scan_type: Optional[str] = None,
+        has_pending_confirmation: bool = False,
     ) -> RouterOutcome:
         normalised = normalise_question(text)
         flags = self._safety_triage(text)
@@ -156,7 +157,10 @@ class Router:
             )
 
         s0 = self._stage_rules(
-            normalised, has_attachments=has_attachments, scan_type=scan_type
+            normalised,
+            has_attachments=has_attachments,
+            scan_type=scan_type,
+            has_pending_confirmation=has_pending_confirmation,
         )
         if s0 is not None:
             return RouterOutcome(decision=s0, faq_hits=[], safety_flags=flags)
@@ -245,7 +249,24 @@ class Router:
         *,
         has_attachments: bool,
         scan_type: Optional[str] = None,
+        has_pending_confirmation: bool = False,
     ) -> Optional[RouteDecision]:
+        # A staged write is awaiting a yes/no. Whatever the user says next —
+        # "yes", "save it", "no don't", or something more conversational —
+        # it needs to reach the tool-using agent so the model (which knows
+        # what it staged and can call confirm_pending_write) judges it, not
+        # FAQ retrieval, which only ever looks at this one message's text
+        # and has no way to know a confirmation is even being asked for. A
+        # short, context-free reply like "yes save it" is exactly the kind
+        # of message FAQ matching handles worst.
+        if has_pending_confirmation:
+            return RouteDecision(
+                label=RouteLabel.PERSONAL,
+                confidence=0.99,
+                stage=RouteStage.S0_RULES,
+                rationale="a staged write is awaiting the user's confirmation",
+            )
+
         if scan_type == "restaurant":
             return RouteDecision(
                 label=RouteLabel.RESTAURANT,

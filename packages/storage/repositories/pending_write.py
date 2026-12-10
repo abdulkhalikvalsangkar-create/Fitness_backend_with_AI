@@ -42,12 +42,23 @@ class PendingWriteRepository:
         """Stores `payload` (already validated by the caller — this layer
         does not re-check it) and returns a one-time confirmation token."""
         token = secrets.token_hex(16)
+        # created_at is set explicitly here, from the SAME `now` as
+        # expires_at, rather than left to the column's `DEFAULT
+        # CURRENT_TIMESTAMP(3)`. That default is evaluated by the DB
+        # SERVER's own clock/timezone, which is not guaranteed to agree
+        # with this process's `datetime.utcnow()` — on at least one
+        # deployment the two differed by about an hour, which made
+        # `expires_at` land *before* `created_at` and every row looked
+        # already-expired the instant it was written. Computing both ends
+        # from one Python-side `now` keeps the whole comparison inside one
+        # clock, regardless of the DB server's configured timezone.
+        now = datetime.utcnow()
         self.session.execute(
             text(
                 """
                 INSERT INTO pending_write
-                    (token, user_id, session_id, tool_name, payload, summary, expires_at)
-                VALUES (:token, :uid, :sid, :tool, :payload, :summary, :expires)
+                    (token, user_id, session_id, tool_name, payload, summary, created_at, expires_at)
+                VALUES (:token, :uid, :sid, :tool, :payload, :summary, :created, :expires)
                 """
             ),
             {
@@ -57,7 +68,8 @@ class PendingWriteRepository:
                 "tool": tool_name,
                 "payload": json.dumps(payload),
                 "summary": summary[:512],
-                "expires": datetime.utcnow() + timedelta(minutes=TTL_MINUTES),
+                "created": now,
+                "expires": now + timedelta(minutes=TTL_MINUTES),
             },
         )
         # Opportunistic cleanup, no separate job needed for a table this
@@ -101,3 +113,25 @@ class PendingWriteRepository:
         if isinstance(payload, str):
             payload = json.loads(payload)
         return {"tool_name": row["tool_name"], "payload": payload}
+
+    def has_pending(self, session_id: str) -> bool:
+        """True if this user+session has at least one unconsumed, unexpired
+        staged write. The router (packages/orchestrator/router.py) uses this
+        to force a reply straight to the tool-using agent while a
+        confirmation is awaited — otherwise a bare "yes save it" has no
+        content of its own and can drift into an unrelated FAQ match, since
+        FAQ retrieval only ever looks at the current message's text."""
+        rows = self.session.execute(
+            text(
+                "SELECT expires_at FROM pending_write WHERE user_id = :uid "
+                "AND session_id = :sid AND consumed = 0"
+            ),
+            {"uid": self.user_id, "sid": session_id},
+        ).scalars().all()
+        now = datetime.utcnow()
+        for expires_at in rows:
+            if isinstance(expires_at, str):
+                expires_at = datetime.fromisoformat(expires_at)
+            if expires_at >= now:
+                return True
+        return False

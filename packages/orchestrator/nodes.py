@@ -241,11 +241,22 @@ def _build_live(health: HealthRepository, section: str) -> dict:
 
 
 def route(state: ConversationState, session: Session) -> ConversationState:
+    from packages.storage.repositories.pending_write import PendingWriteRepository
+
+    pending = False
+    try:
+        pending = PendingWriteRepository(session, state.request.user_id).has_pending(
+            state.request.session_id
+        )
+    except Exception:
+        logger.warning("could not check pending-write state; routing as usual", exc_info=True)
+
     outcome = Router(session).route(
         state.input.text,
         locale=state.request.locale,
         has_attachments=bool(state.input.attachments),
         scan_type=state.input.scan_type,
+        has_pending_confirmation=pending,
     )
     state.route = outcome.decision
     state.candidates.faq_hits = outcome.faq_hits
