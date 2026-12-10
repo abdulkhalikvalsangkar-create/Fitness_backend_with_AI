@@ -21,8 +21,11 @@ class SyncWriteTests(unittest.TestCase):
         with engine.begin() as conn:
             conn.execute(text(
                 "CREATE TABLE medical_report (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT, "
-                "report_date DATE, bmi REAL, systolic INT, diastolic INT, hba1c REAL, lipids TEXT, "
-                "labs TEXT, flags TEXT, conditions TEXT, allergies TEXT, medications TEXT)"
+                "report_date DATE, bmi REAL, systolic INT, diastolic INT, hba1c REAL, "
+                "albumin_g_per_l REAL, creatinine_umol_per_l REAL, glucose_mmol_per_l REAL, "
+                "crp_mg_per_dl REAL, lymphocyte_percent REAL, mcv_fl REAL, rdw_percent REAL, "
+                "alp_u_per_l REAL, wbc_k_per_ul REAL, "
+                "lipids TEXT, labs TEXT, flags TEXT, conditions TEXT, allergies TEXT, medications TEXT)"
             ))
             conn.execute(text(
                 "CREATE TABLE nutrition_day (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT, "

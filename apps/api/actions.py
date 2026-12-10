@@ -33,6 +33,7 @@ from packages.storage.repositories.faq import FaqRepository
 from packages.storage.repositories.feedback import asked
 from packages.storage.repositories.health import HealthRepository
 from packages.storage.repositories.jobs import JobRepository
+from packages.storage.repositories.lifestyle import LifestyleRepository
 from packages.storage.repositories.users import UserRepository
 
 logger = logging.getLogger(__name__)
@@ -1377,6 +1378,50 @@ def handle_biological_age_calculator(
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
             result = {**result, "filled_from_account": sorted(filled)}
+
+        # --- 3b. lifestyle + biomarker layers (best-effort, never fatal) ------
+        # Two independent, additive layers on top of the physiological
+        # model's own output — see docs/biological_age_habit_pipeline_plan.md.
+        # Each is guarded on its own, same philosophy as _stored_bio_features
+        # above: a bug in either must never turn a working bio-age response
+        # into a 500, and a user with no data in either layer gets back
+        # exactly today's response, unchanged.
+        if result.get("can_predict", True):
+            stage = "lifestyle_adjustment"
+            try:
+                from packages.biological_age import compute_lifestyle_delta
+
+                factors = LifestyleRepository(session, principal.user_id).active_factors()
+                lifestyle = compute_lifestyle_delta(factors, sex=gender)
+                if lifestyle["total_years"]:
+                    result.setdefault("adjustments", []).append(
+                        {"layer": "lifestyle", "years": lifestyle["total_years"], "by_factor": lifestyle["by_factor"]}
+                    )
+            except Exception:
+                logger.warning("BIOAGE[%s] lifestyle adjustment skipped", principal.user_id, exc_info=True)
+
+            stage = "biomarker_adjustment"
+            try:
+                from packages.biological_age import compute_phenoage
+
+                markers = HealthRepository(session, principal.user_id).latest_biomarkers()
+                phenoage = compute_phenoage(markers, chronological_age)
+                if phenoage is not None:
+                    biomarker_years = round(phenoage - chronological_age, 2)
+                    result.setdefault("adjustments", []).append(
+                        {"layer": "biomarkers", "years": biomarker_years, "phenoage": phenoage}
+                    )
+            except Exception:
+                logger.warning("BIOAGE[%s] biomarker adjustment skipped", principal.user_id, exc_info=True)
+
+            total_adjustment_years = sum(a["years"] for a in result.get("adjustments", []) if "layer" in a)
+            if total_adjustment_years:
+                bio_age = result.get("predicted_biological_age")
+                if isinstance(bio_age, (int, float)):
+                    adjusted = max(1.0, min(120.0, bio_age + total_adjustment_years))
+                    result["predicted_biological_age"] = round(adjusted, 1)
+                    result["biological_age_advance"] = round(adjusted - chronological_age, 2)
+            stage = "calculate"
 
         if not result.get("can_predict", True):
             explanation = (result.get("explanations") or [

@@ -61,6 +61,27 @@ NUTRITION_SYNC_FIELDS = NUTRITION_FIELDS | {"entries", "source"}
 
 MEDICAL_NUMBER_FIELDS = ("bmi", "systolic", "diastolic", "hba1c")
 MEDICAL_JSON_FIELDS = ("lipids", "labs", "flags", "conditions", "allergies", "medications")
+
+# The 9 PhenoAge blood biomarkers (Levine et al. 2018) — plain named
+# columns on medical_report, unit baked into the name. Values arriving
+# here must already be in canonical units and already range-validated by
+# packages/biological_age/biomarker_validator.py; this repository does not
+# re-check either. Listed here (not just MEDICAL_NUMBER_FIELDS) so
+# PHENOAGE_BIOMARKER_FIELDS can be imported on its own by the biological-age
+# enrichment step without pulling in bmi/systolic/diastolic/hba1c too.
+PHENOAGE_BIOMARKER_FIELDS = (
+    "albumin_g_per_l",
+    "creatinine_umol_per_l",
+    "glucose_mmol_per_l",
+    "crp_mg_per_dl",
+    "lymphocyte_percent",
+    "mcv_fl",
+    "rdw_percent",
+    "alp_u_per_l",
+    "wbc_k_per_ul",
+)
+
+MEDICAL_NUMBER_FIELDS = MEDICAL_NUMBER_FIELDS + PHENOAGE_BIOMARKER_FIELDS
 MEDICAL_FIELDS = MEDICAL_NUMBER_FIELDS + MEDICAL_JSON_FIELDS
 
 
@@ -410,6 +431,24 @@ class HealthRepository:
             allergies=_loads(row["allergies"]) or [],
             medications=_loads(row["medications"]) or [],
         )
+
+    def latest_biomarkers(self) -> dict[str, float]:
+        """Whichever of the 9 PhenoAge biomarkers the most recent medical
+        report has — any subset, possibly empty. Feeds
+        packages.biological_age.phenoage_calculator.compute_phenoage, which
+        is itself missing-aware (returns None below its own minimum count),
+        so returning a partial dict here is expected, not an error."""
+        columns = ", ".join(PHENOAGE_BIOMARKER_FIELDS)
+        row = self.session.execute(
+            text(
+                f"SELECT {columns} FROM medical_report WHERE user_id = :uid "
+                "ORDER BY report_date DESC, id DESC LIMIT 1"
+            ),
+            {"uid": self.user_id},
+        ).mappings().first()
+        if not row:
+            return {}
+        return {field: _f(row[field]) for field in PHENOAGE_BIOMARKER_FIELDS if row[field] is not None}
 
     # -- writes from conversation -----------------------------------------
     #

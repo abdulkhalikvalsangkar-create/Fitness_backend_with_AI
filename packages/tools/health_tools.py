@@ -22,8 +22,10 @@ from sqlalchemy.orm import Session
 
 from packages.health import build_history
 
+from packages.biological_age.biomarker_validator import convert_and_validate_many
 from packages.storage.repositories.conversation import ConversationRepository
 from packages.storage.repositories.health import KNOWN_METRICS, HealthRepository
+from packages.storage.repositories.lifestyle import KNOWN_FACTORS, LifestyleRepository
 
 logger = logging.getLogger(__name__)
 
@@ -147,6 +149,94 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             "parameters": {"type": "object", "properties": {}},
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "save_lab_biomarkers",
+            "description": (
+                "Save blood-test biomarker values read from an uploaded medical "
+                "report into the user's medical record. Only use this after reading "
+                "the report's extracted text as context — read each value AND the "
+                "exact unit the report itself used (e.g. 'mg/dL', 'mg/L', '10^9/L', "
+                "'cells/uL'); do not convert units yourself, this tool does that "
+                "deterministically. Pass only the biomarkers the report actually "
+                "contains — none are required, and a value with no matching unit "
+                "is rejected rather than guessed."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "report_date": {"type": "string", "description": "ISO date the report is dated, default today."},
+                    "albumin_value": {"type": "number"},
+                    "albumin_unit": {"type": "string", "description": "e.g. g/L, g/dL"},
+                    "creatinine_value": {"type": "number"},
+                    "creatinine_unit": {"type": "string", "description": "e.g. umol/L, mg/dL"},
+                    "glucose_value": {"type": "number"},
+                    "glucose_unit": {"type": "string", "description": "e.g. mmol/L, mg/dL"},
+                    "crp_value": {"type": "number", "description": "C-reactive protein (hs-CRP)"},
+                    "crp_unit": {"type": "string", "description": "e.g. mg/dL, mg/L, nmol/L"},
+                    "lymphocyte_percent_value": {
+                        "type": "number",
+                        "description": "Lymphocyte PERCENT, not an absolute lymphocyte count.",
+                    },
+                    "lymphocyte_percent_unit": {"type": "string", "description": "normally %"},
+                    "mcv_value": {"type": "number", "description": "Mean cell volume"},
+                    "mcv_unit": {"type": "string", "description": "normally fL"},
+                    "rdw_value": {
+                        "type": "number",
+                        "description": "RDW-CV (the % measure), not RDW-SD (the fL measure).",
+                    },
+                    "rdw_unit": {"type": "string", "description": "normally %"},
+                    "alp_value": {"type": "number", "description": "Alkaline phosphatase"},
+                    "alp_unit": {"type": "string", "description": "normally U/L or IU/L"},
+                    "wbc_value": {"type": "number", "description": "White blood cell count"},
+                    "wbc_unit": {
+                        "type": "string",
+                        "description": "e.g. 10^9/L, K/uL (same scale), or a raw cells/uL count",
+                    },
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "save_lifestyle_factor",
+            "description": (
+                "Save one self-reported lifestyle factor the user mentioned in "
+                "chat: smoking, alcohol, or nutrition. Call once per factor. An "
+                "explicit 'never smoked' / 'never drinks' is a real answer — pass "
+                "0, do not just omit the field."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "factor": {"type": "string", "enum": list(KNOWN_FACTORS)},
+                    "years_active": {
+                        "type": "number",
+                        "description": "smoking only: years smoked/vaped, 0 if never",
+                    },
+                    "intensity_per_day": {
+                        "type": "number",
+                        "description": "smoking only: cigarettes/day, or vaping frequency+strength as one number",
+                    },
+                    "years_since_quit": {
+                        "type": "number",
+                        "description": "smoking only: years since quitting, 0 if still active or never smoked",
+                    },
+                    "avg_drinks_per_week": {
+                        "type": "number",
+                        "description": "alcohol only: average standard drinks per week, 0 if never drinks",
+                    },
+                    "score": {
+                        "type": "number",
+                        "description": "nutrition only: a 0-100 diet-quality score",
+                    },
+                },
+                "required": ["factor"],
+            },
+        },
+    },
 ]
 
 
@@ -170,6 +260,7 @@ class HealthToolset:
         self.user_id = user_id
         self.repo = HealthRepository(session, user_id)
         self.conversation = ConversationRepository(session)
+        self.lifestyle = LifestyleRepository(session, user_id)
         self.call_log: list[str] = []
 
     # -- dispatch ---------------------------------------------------------
@@ -186,6 +277,8 @@ class HealthToolset:
             "get_latest_labs": self.get_latest_labs,
             "compare_periods": self.compare_periods,
             "recall_memory": self.recall_memory,
+            "save_lab_biomarkers": self.save_lab_biomarkers,
+            "save_lifestyle_factor": self.save_lifestyle_factor,
         }.get(name)
 
         if handler is None:
@@ -381,3 +474,68 @@ class HealthToolset:
         return {
             "memories": [{"kind": m["kind"], "value": m["value"]} for m in memories]
         }
+
+    # Tool-facing short name -> canonical key (biomarker_validator's
+    # CANONICAL_RANGES / the medical_report column name). Short names keep
+    # the tool schema above readable; the canonical key is what actually
+    # gets validated, converted, and written.
+    _BIOMARKER_TOOL_NAMES = {
+        "albumin": "albumin_g_per_l",
+        "creatinine": "creatinine_umol_per_l",
+        "glucose": "glucose_mmol_per_l",
+        "crp": "crp_mg_per_dl",
+        "lymphocyte_percent": "lymphocyte_percent",
+        "mcv": "mcv_fl",
+        "rdw": "rdw_percent",
+        "alp": "alp_u_per_l",
+        "wbc": "wbc_k_per_ul",
+    }
+
+    def save_lab_biomarkers(self, report_date: Optional[str] = None, **kwargs: Any) -> dict[str, Any]:
+        """Never writes a raw value straight through: every value is unit-
+        converted and range-checked by biomarker_validator first (the model
+        only ever supplies the number and the unit it read, never SQL)."""
+        parsed_date = date.today()
+        if report_date:
+            parsed_date = _parse_date(report_date)
+            if parsed_date is None:
+                return {"error": f"could not parse report_date {report_date!r}; use YYYY-MM-DD"}
+
+        markers: dict[str, dict[str, Any]] = {}
+        for tool_name, canonical in self._BIOMARKER_TOOL_NAMES.items():
+            value = kwargs.get(f"{tool_name}_value")
+            if value is None:
+                continue
+            markers[canonical] = {"value": value, "unit": kwargs.get(f"{tool_name}_unit") or ""}
+
+        if not markers:
+            return {"error": "no biomarker values supplied"}
+
+        result = convert_and_validate_many(markers)
+        if result["accepted"]:
+            self.repo.save_medical(parsed_date, result["accepted"])
+        return {
+            "report_date": str(parsed_date),
+            "saved": result["accepted"],
+            "rejected": result["errors"],
+        }
+
+    _LIFESTYLE_FACTOR_FIELDS = {
+        "smoking": ("years_active", "intensity_per_day", "years_since_quit"),
+        "alcohol": ("avg_drinks_per_week",),
+        "nutrition": ("score",),
+    }
+
+    def save_lifestyle_factor(self, factor: str, **fields: Any) -> dict[str, Any]:
+        if factor not in KNOWN_FACTORS:
+            return {"error": f"'{factor}' is not one of {KNOWN_FACTORS}"}
+
+        expected = self._LIFESTYLE_FACTOR_FIELDS[factor]
+        payload = {k: fields[k] for k in expected if fields.get(k) is not None}
+        if not payload:
+            return {
+                "error": f"no fields supplied for factor '{factor}'; expected one of {expected}"
+            }
+
+        self.lifestyle.set_factor(factor, payload, source="chat", confidence=1.0)
+        return {"factor": factor, "saved": payload}
