@@ -905,6 +905,14 @@ Use this for the 30-day chart instead of 30 `dashboard` calls.
 (7-day sleep/RHR/HRV averages, recovery, strain, weight, height, sex); the response lists them in `filled_from_account`.
 `sleep.sync` now stores under source `health_connect`, so there is one `sleep_hours` per day.
 
+**Strain timing and sleep without stages**
+- `dashboard` is calculated on every request. A workout is saved before `sync` / `health.sync` responds, so call
+  `dashboard` right after; do not wait for or poll `aggregate_job_id` (it only refreshes chatbot context).
+- A synced `strain` lower than what the stored activity implies is ignored (`source: "derived"`).
+  Strain has one decimal: a very short workout (1 min, under 1 kcal) adds only about 0.1.
+- A sleep session with no stage records returns `time_asleep_mins`, `bed_time` and `wake_time`; `stages`,
+  `sleep_efficiency` and `time_in_bed_mins` stay `null` by design (they cannot be measured). Show `--`.
+
 ### 4.5 `biological_age_calculator` — ⚠️ biological age, read the caveat
 
 A single "missing-aware" Linear Regression model: it accepts any subset of

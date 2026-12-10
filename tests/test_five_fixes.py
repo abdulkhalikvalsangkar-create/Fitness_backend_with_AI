@@ -129,3 +129,18 @@ class WeightAndNutritionTests(unittest.TestCase):
             self.assertEqual(s.execute(text("SELECT value FROM health_metric")).scalar(), 71.3)
             repo.set_current_weight(72.0, TODAY + timedelta(days=1))
             self.assertEqual(s.execute(text("SELECT COUNT(*) FROM health_metric")).scalar(), 2)
+
+
+class StaleSyncedStrainTests(unittest.TestCase):
+    def strain(self, synced):
+        points = [{"metric": "strain", "value": synced, "measured_on": TODAY, "source": "health_connect"}]
+        activity = {TODAY: {"active_minutes": 30.0, "calories": 200.0}}
+        return build_dashboard(on=TODAY, metric_points=points, activity_days=activity)["strain"]
+
+    def test_new_workout_moves_a_stale_synced_strain(self):
+        result = self.strain(0.1)
+        self.assertEqual((result["value"], result["source"]), (3.3, "derived"))
+
+    def test_higher_synced_strain_is_kept(self):
+        result = self.strain(12.0)
+        self.assertEqual((result["value"], result["source"]), (12.0, "synced"))

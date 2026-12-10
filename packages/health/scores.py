@@ -154,14 +154,20 @@ def _daily_scores(
 
         direct_strain = _value(metric_points, "strain", day)
         activity = activity_days.get(day, {})
-        if direct_strain is not None and 0 <= direct_strain <= 21:
+        derived_strain = strain_score(
+            steps=_value(metric_points, "steps", day),
+            active_minutes=activity.get("active_minutes"),
+            calories=activity.get("calories"),
+        )
+        # Strain only builds up during a day, so a synced value lower than what
+        # the stored activity already shows is out of date (a workout was added
+        # after the app calculated it).
+        if direct_strain is not None and 0 <= direct_strain <= 21 and (
+            derived_strain is None or direct_strain >= derived_strain
+        ):
             calculated_strain, strain_source = direct_strain, "synced"
         else:
-            calculated_strain = strain_score(
-                steps=_value(metric_points, "steps", day),
-                active_minutes=activity.get("active_minutes"),
-                calories=activity.get("calories"),
-            )
+            calculated_strain = derived_strain
             strain_source = "derived" if calculated_strain is not None else "unavailable"
 
         direct_recovery = _value(metric_points, "recovery", day)
