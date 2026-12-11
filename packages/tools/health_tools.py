@@ -121,8 +121,10 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "function": {
             "name": "get_latest_labs",
             "description": (
-                "The user's most recent medical report: BMI, blood pressure, HbA1c, "
-                "lipids, conditions, allergies."
+                "The user's medical record: BMI, blood pressure, HbA1c, lipids, "
+                "conditions, allergies, and the 9 PhenoAge blood biomarkers (albumin, "
+                "creatinine, glucose, CRP, lymphocyte percent, MCV, RDW, ALP, WBC "
+                "count) — use this for any question about one of those lab values."
             ),
             "parameters": {"type": "object", "properties": {}},
         },
@@ -484,6 +486,15 @@ class HealthToolset:
             "conditions": medical.conditions,
             "allergies": medical.allergies,
             "flags": medical.flags,
+            "albumin_g_per_l": medical.albumin_g_per_l,
+            "creatinine_umol_per_l": medical.creatinine_umol_per_l,
+            "glucose_mmol_per_l": medical.glucose_mmol_per_l,
+            "crp_mg_per_dl": medical.crp_mg_per_dl,
+            "lymphocyte_percent": medical.lymphocyte_percent,
+            "mcv_fl": medical.mcv_fl,
+            "rdw_percent": medical.rdw_percent,
+            "alp_u_per_l": medical.alp_u_per_l,
+            "wbc_k_per_ul": medical.wbc_k_per_ul,
         }
 
     def compare_periods(self, metric: str, days: int = 7) -> dict[str, Any]:

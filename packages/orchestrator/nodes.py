@@ -1000,16 +1000,39 @@ def persist(state: ConversationState, session: Session) -> ConversationState:
 
                 embedding = embed_query(state.input.text)
 
-            CacheService(session).store(
-                key,
-                state.payload,
-                category=str(category.value) if category else None,
-                route_label=str(state.route.label.value),
-                locale=state.request.locale,
-                embedding=embedding,
-                model_id=settings.models.large_model,
-                has_safety_flags=bool(state.flags.safety_flags),
-            )
+            # Caching is a pure optimisation — the answer above was already
+            # computed successfully by this point. Two near-simultaneous
+            # requests for the same question (a double-tap, a client retry)
+            # upsert the same cache row and can deadlock in InnoDB; that must
+            # never turn a good answer into a 500. A SAVEPOINT (not a bare
+            # try/except) is what makes that safe: this whole request runs in
+            # one transaction, committed once at the very end, so swallowing
+            # the error here without one would leave the session in a
+            # "needs rollback" state that poisons every later statement in
+            # this turn — including the conversation-turn logging right
+            # below, and, worse, any real write earlier in this same turn
+            # (e.g. a user-confirmed confirm_pending_write) that hasn't been
+            # committed yet. The SAVEPOINT means only the cache write itself
+            # is undone on failure; everything else in this transaction is
+            # unaffected and still commits normally.
+            try:
+                with session.begin_nested():
+                    CacheService(session).store(
+                        key,
+                        state.payload,
+                        category=str(category.value) if category else None,
+                        route_label=str(state.route.label.value),
+                        locale=state.request.locale,
+                        embedding=embedding,
+                        model_id=settings.models.large_model,
+                        has_safety_flags=bool(state.flags.safety_flags),
+                    )
+            except Exception:
+                logger.warning(
+                    "turn %s: cache store failed, continuing without caching it",
+                    state.request.turn_id,
+                    exc_info=True,
+                )
 
     conversation = ConversationRepository(session)
     conversation.append_turn(
@@ -1050,6 +1073,15 @@ def _enqueue_profile_capture(state: ConversationState, session: Session) -> None
     Never allowed to fail the turn — the answer has already been produced, and
     losing a background capture is not worth turning a good response into a
     500.
+
+    The try/except alone is not enough for that promise: this whole request
+    runs in one transaction, committed once at the end (packages/storage/db.py
+    session_scope), so an uncaught DBAPI error (a deadlock, a lock-wait
+    timeout) leaves the session needing a rollback — the *next* use of it,
+    including the final commit, would then raise too, turning this "never
+    fails the turn" job into exactly the 500 it says it must not cause. A
+    SAVEPOINT (session.begin_nested()) contains the damage to this one
+    enqueue attempt instead.
     """
     from packages.chains.capture import may_contain_profile_data
 
@@ -1057,17 +1089,18 @@ def _enqueue_profile_capture(state: ConversationState, session: Session) -> None
         return
 
     try:
-        JobRepository(session).enqueue(
-            JobType.PROFILE_CAPTURE,
-            {
-                "user_id": state.request.user_id,
-                "session_id": state.request.session_id,
-                "turn_id": state.request.turn_id,
-                "messages": [{"role": "user", "content": state.input.text}],
-            },
-            user_id=state.request.user_id,
-            priority=200,  # behind anything the user is waiting on
-            idempotency_key=f"capture:{state.request.turn_id}",
-        )
+        with session.begin_nested():
+            JobRepository(session).enqueue(
+                JobType.PROFILE_CAPTURE,
+                {
+                    "user_id": state.request.user_id,
+                    "session_id": state.request.session_id,
+                    "turn_id": state.request.turn_id,
+                    "messages": [{"role": "user", "content": state.input.text}],
+                },
+                user_id=state.request.user_id,
+                priority=200,  # behind anything the user is waiting on
+                idempotency_key=f"capture:{state.request.turn_id}",
+            )
     except Exception:
         logger.exception("could not enqueue profile capture for turn %s", state.request.turn_id)

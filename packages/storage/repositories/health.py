@@ -420,6 +420,7 @@ class HealthRepository:
         if row["systolic"] is not None and row["diastolic"] is not None:
             bp = f"{int(row['systolic'])}/{int(row['diastolic'])}"
 
+        biomarkers = self.latest_biomarkers()
         return MedicalSnapshot(
             report_date=row["report_date"],
             bmi=_f(row["bmi"]),
@@ -430,21 +431,31 @@ class HealthRepository:
             conditions=_loads(row["conditions"]) or [],
             allergies=_loads(row["allergies"]) or [],
             medications=_loads(row["medications"]) or [],
+            **{field: biomarkers.get(field) for field in PHENOAGE_BIOMARKER_FIELDS},
         )
 
     def latest_biomarkers(self) -> dict[str, float]:
-        """Whichever of the 9 PhenoAge biomarkers the most recent medical
-        report has — any subset, possibly empty. Feeds
-        packages.biological_age.phenoage_calculator.compute_phenoage, which
-        is itself missing-aware (returns None below its own minimum count),
-        so returning a partial dict here is expected, not an error."""
-        columns = ", ".join(PHENOAGE_BIOMARKER_FIELDS)
+        """Whichever of the 9 PhenoAge biomarkers the user has ever
+        recorded — any subset, possibly empty. Feeds
+        packages.biological_age.phenoage_calculator.compute_phenoage (itself
+        missing-aware, so a partial dict is expected, not an error) and the
+        `get_latest_labs` chat tool.
+
+        Each of the 9 columns takes its OWN latest non-null value,
+        independently — this is not simply "read the single most-recently-
+        dated report row". A later report row that only adds a condition or
+        allergy (HealthRepository.merge_medical) does not carry biomarker
+        values forward onto its own row; reading just "the latest row"
+        would make an earlier, still-correct biomarker value silently
+        disappear the moment any later, unrelated report row exists.
+        """
+        parts = [
+            f"(SELECT {field} FROM medical_report WHERE user_id = :uid "
+            f"AND {field} IS NOT NULL ORDER BY report_date DESC, id DESC LIMIT 1) AS {field}"
+            for field in PHENOAGE_BIOMARKER_FIELDS
+        ]
         row = self.session.execute(
-            text(
-                f"SELECT {columns} FROM medical_report WHERE user_id = :uid "
-                "ORDER BY report_date DESC, id DESC LIMIT 1"
-            ),
-            {"uid": self.user_id},
+            text("SELECT " + ", ".join(parts)), {"uid": self.user_id}
         ).mappings().first()
         if not row:
             return {}

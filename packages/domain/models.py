@@ -149,6 +149,18 @@ class MedicalSnapshot(Base):
     conditions: list[str] = Field(default_factory=list)
     allergies: list[str] = Field(default_factory=list)
     medications: list[str] = Field(default_factory=list)
+    # The 9 PhenoAge blood biomarkers (packages/biological_age/phenoage_calculator.py).
+    # Field names match the medical_report column names exactly, unit baked
+    # into the name — see packages/biological_age/biomarker_validator.py.
+    albumin_g_per_l: Optional[float] = None
+    creatinine_umol_per_l: Optional[float] = None
+    glucose_mmol_per_l: Optional[float] = None
+    crp_mg_per_dl: Optional[float] = None
+    lymphocyte_percent: Optional[float] = None
+    mcv_fl: Optional[float] = None
+    rdw_percent: Optional[float] = None
+    alp_u_per_l: Optional[float] = None
+    wbc_k_per_ul: Optional[float] = None
 
 
 class ActivitySession(Base):
