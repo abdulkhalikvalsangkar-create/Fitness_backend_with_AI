@@ -326,10 +326,15 @@ def _cache_key_for(state: ConversationState):
 
     # arch.md 7.2: personalised answers are scoped to the user, so they can
     # never be served to anyone else. Only impersonal routes share globally.
+    # SMALLTALK is included here because its reply already carries the
+    # user's own first name — without per-user scoping, the first "hi" to
+    # populate a given cache key would have its name served back to every
+    # other user who later sends the same greeting text.
     personal = state.route is not None and state.route.label in (
         RouteLabel.PERSONAL,
         RouteLabel.PRODUCT,
         RouteLabel.RESTAURANT,
+        RouteLabel.SMALLTALK,
     )
     faq_personalised = bool(
         state.candidates.faq_hits
@@ -382,8 +387,26 @@ def off_topic_response(state: ConversationState, session: Session) -> Conversati
 
 
 def template_reply(state: ConversationState, session: Session) -> ConversationState:
+    """Pure small talk (arch.md 5.3 SMALLTALK). A short, varied, model-written
+    reply when a model is configured — falling back to the old fixed line
+    only if it isn't, or the call fails, so this path never breaks and never
+    goes silent."""
+    from packages.chains.personal import casual_reply
+    from packages.chains.providers import is_configured
+
     name = state.context.profile.display_name if state.context else None
-    greeting = f"Hi {name.split()[0]}" if name else "Hi"
+    first_name = name.split()[0] if name else None
+
+    if is_configured():
+        result = casual_reply(first_name, state.input.text)
+        for completion in result.completions:
+            state.telemetry.token_costs.append(completion.to_cost("casual_reply"))
+        if result.ok:
+            state.draft.answer_blocks = [templates.text_block("smalltalk_1", result.text)]
+            return state
+        state.flags.degraded_sources.append("model_provider")
+
+    greeting = f"Hi {first_name}" if first_name else "Hi"
     state.draft.answer_blocks = [
         templates.text_block(
             "smalltalk_1",
