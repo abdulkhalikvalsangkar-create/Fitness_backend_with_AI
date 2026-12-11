@@ -492,6 +492,13 @@ class Flags(Base):
     safety_flags: list[SafetyFlag] = Field(default_factory=list)
     data_gaps: list[DataGap] = Field(default_factory=list)
     degraded_sources: list[str] = Field(default_factory=list)
+    # Set by nodes.route() when this user+session has an unconsumed, staged
+    # write awaiting a yes/no. Read by cache_probe (never serve a cached
+    # answer here — a generic "yes save it" cached from one confirmation
+    # cannot be correct for a different, later one, even though the text is
+    # identical) and persist (never cache this turn's answer either, for
+    # the same reason in reverse).
+    has_pending_confirmation: bool = False
 
 
 class ConversationState(Base):

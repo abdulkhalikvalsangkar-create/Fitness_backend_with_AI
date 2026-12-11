@@ -261,6 +261,7 @@ def route(state: ConversationState, session: Session) -> ConversationState:
     state.route = outcome.decision
     state.candidates.faq_hits = outcome.faq_hits
     state.flags.safety_flags.extend(outcome.safety_flags)
+    state.flags.has_pending_confirmation = pending
     logger.info(
         "turn %s routed to %s (stage=%s, confidence=%.2f): %r -- %s",
         state.request.turn_id,
@@ -281,6 +282,12 @@ def cache_probe(state: ConversationState, session: Session) -> tuple[Conversatio
     if _is_scan_turn(state):
         return state, None
     if state.route.label in (RouteLabel.UNSAFE, RouteLabel.OFF_TOPIC):
+        return state, None
+    if state.flags.has_pending_confirmation:
+        # A cached answer to a generic "yes save it" cannot be correct here:
+        # what it needs to do (confirm THIS specific staged token) is
+        # different every time, even when the message text is identical to
+        # an earlier turn's. Must always reach the real agent.
         return state, None
 
     key = _cache_key_for(state)
@@ -986,8 +993,17 @@ def persist(state: ConversationState, session: Session) -> ConversationState:
     settings = get_settings()
 
     # arch.md 7.3: a cache hit is not re-stored, and flagged turns never cache.
-    # Scan turns never cache either (see _is_scan_turn).
-    if state.telemetry.cache_status is CacheTier.MISS and state.route is not None and not _is_scan_turn(state):
+    # Scan turns never cache either (see _is_scan_turn). A pending-confirmation
+    # turn's answer is just as transient-correct-only-right-now as a cache
+    # read of one would be wrong (see cache_probe) — never store it either,
+    # or the NEXT "yes save it" (for a different staged token) would read
+    # this one back.
+    if (
+        state.telemetry.cache_status is CacheTier.MISS
+        and state.route is not None
+        and not _is_scan_turn(state)
+        and not state.flags.has_pending_confirmation
+    ):
         if state.route.label not in (RouteLabel.UNSAFE, RouteLabel.OFF_TOPIC):
             key = _cache_key_for(state)
             category = state.route.category
