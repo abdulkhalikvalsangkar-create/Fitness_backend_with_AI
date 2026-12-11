@@ -71,7 +71,8 @@ class AnswerAboutDocumentTests(unittest.TestCase):
             personal.answer_about_document(QUESTION, toolset=toolset)
         offered = {s["function"]["name"] for s in complete.call_args.kwargs["tools"]}
         self.assertEqual(
-            offered, {"save_lab_biomarkers", "save_lifestyle_factor", "confirm_pending_write"}
+            offered,
+            {"save_lab_biomarkers", "save_lifestyle_factor", "save_vitals", "confirm_pending_write"},
         )
 
     def test_a_requested_save_actually_calls_the_tool(self) -> None:

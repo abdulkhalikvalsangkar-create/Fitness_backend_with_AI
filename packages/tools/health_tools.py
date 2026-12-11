@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from datetime import date, datetime, timedelta
 from typing import Any, Callable, Optional
 
@@ -255,14 +256,50 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
+            "name": "save_vitals",
+            "description": (
+                "STAGES (does not save) general vitals/medical-report values: BMI, "
+                "blood pressure (systolic/diastolic), HbA1c, lipids (e.g. LDL, HDL, "
+                "triglycerides), or any other named lab value. These are separate "
+                "from the 9 PhenoAge biomarkers (use save_lab_biomarkers for those) "
+                "and do not feed into the biological-age calculation at all — this is "
+                "just the user's general medical record. Pass only what's mentioned; "
+                "none are required. This call only STAGES the values; nothing is "
+                "written until the user explicitly confirms and you then call "
+                "confirm_pending_write with the returned token — never call it in "
+                "the same turn as this one."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "report_date": {"type": "string", "description": "ISO date, default today."},
+                    "bmi": {"type": "number"},
+                    "systolic": {"type": "number", "description": "systolic blood pressure, mmHg"},
+                    "diastolic": {"type": "number", "description": "diastolic blood pressure, mmHg"},
+                    "hba1c": {"type": "number", "description": "HbA1c, %"},
+                    "lipids": {
+                        "type": "object",
+                        "description": "e.g. {\"ldl\": 100, \"hdl\": 50, \"triglycerides\": 120}, any named numeric sub-values",
+                    },
+                    "labs": {
+                        "type": "object",
+                        "description": "any other named lab value not covered by the fields above, as name -> number",
+                    },
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "confirm_pending_write",
             "description": (
-                "Actually performs a write that save_lab_biomarkers or "
-                "save_lifestyle_factor previously staged. Call this ONLY after the "
-                "user has explicitly confirmed, in their own message, that they want "
-                "the staged values saved — a token from earlier in the same turn is "
-                "not a confirmation. If the user declines or doesn't confirm, do not "
-                "call this; the staged data simply expires on its own."
+                "Actually performs a write that save_lab_biomarkers, "
+                "save_lifestyle_factor, or save_vitals previously staged. Call this "
+                "ONLY after the user has explicitly confirmed, in their own message, "
+                "that they want the staged values saved — a token from earlier in the "
+                "same turn is not a confirmation. If the user declines or doesn't "
+                "confirm, do not call this; the staged data simply expires on its own."
             ),
             "parameters": {
                 "type": "object",
@@ -324,6 +361,7 @@ class HealthToolset:
             "recall_memory": self.recall_memory,
             "save_lab_biomarkers": self.save_lab_biomarkers,
             "save_lifestyle_factor": self.save_lifestyle_factor,
+            "save_vitals": self.save_vitals,
             "confirm_pending_write": self.confirm_pending_write,
         }.get(name)
 
@@ -625,6 +663,103 @@ class HealthToolset:
             ),
         }
 
+    # bmi/systolic/diastolic/hba1c, plausible-but-wide bounds (same spirit
+    # as biomarker_validator.CANONICAL_RANGES) — deliberately NOT the same
+    # fields as PHENOAGE_BIOMARKER_FIELDS (packages/storage/repositories/
+    # health.py); these never feed the biological-age calculation at all,
+    # that module only ever reads the 9 biomarker columns.
+    _VITALS_RANGES: dict[str, tuple[float, float]] = {
+        "bmi": (10.0, 80.0),
+        "systolic": (60.0, 260.0),
+        "diastolic": (30.0, 200.0),
+        "hba1c": (2.0, 20.0),
+    }
+
+    def _validate_vitals_json_field(self, name: str, payload: Any) -> tuple[Optional[dict[str, float]], Optional[str]]:
+        if not isinstance(payload, dict):
+            return None, f"'{name}' must be an object of name -> numeric value"
+        cleaned: dict[str, float] = {}
+        bad: list[str] = []
+        for sub_key, sub_value in payload.items():
+            try:
+                numeric = float(sub_value)
+                if not math.isfinite(numeric):
+                    raise ValueError
+            except (TypeError, ValueError):
+                bad.append(str(sub_key))
+                continue
+            cleaned[str(sub_key)] = numeric
+        if bad:
+            return (cleaned or None), f"'{name}' has non-numeric value(s) for: {', '.join(bad)}"
+        return cleaned, None
+
+    def save_vitals(
+        self,
+        report_date: Optional[str] = None,
+        bmi: Optional[float] = None,
+        systolic: Optional[float] = None,
+        diastolic: Optional[float] = None,
+        hba1c: Optional[float] = None,
+        lipids: Optional[dict] = None,
+        labs: Optional[dict] = None,
+    ) -> dict[str, Any]:
+        """STAGES only — see confirm_pending_write. Deliberately separate
+        from save_lab_biomarkers: these fields are general medical-record
+        data, not inputs to the biological-age model."""
+        parsed_date = date.today()
+        if report_date:
+            parsed_date = _parse_date(report_date)
+            if parsed_date is None:
+                return {"error": f"could not parse report_date {report_date!r}; use YYYY-MM-DD"}
+
+        values: dict[str, Any] = {}
+        errors: dict[str, str] = {}
+
+        for key, value in (("bmi", bmi), ("systolic", systolic), ("diastolic", diastolic), ("hba1c", hba1c)):
+            if value is None:
+                continue
+            try:
+                numeric = float(value)
+            except (TypeError, ValueError):
+                errors[key] = f"'{key}' must be a number"
+                continue
+            if not math.isfinite(numeric):
+                errors[key] = f"'{key}' must be finite"
+                continue
+            lo, hi = self._VITALS_RANGES[key]
+            if not lo <= numeric <= hi:
+                errors[key] = f"'{key}' = {numeric} is outside the plausible range [{lo}-{hi}]"
+                continue
+            values[key] = numeric
+
+        for key, payload in (("lipids", lipids), ("labs", labs)):
+            if payload is None:
+                continue
+            cleaned, error = self._validate_vitals_json_field(key, payload)
+            if error:
+                errors[key] = error
+            if cleaned:
+                values[key] = cleaned
+
+        if not values:
+            return {"error": "no usable vitals supplied", "rejected": errors}
+
+        summary = f"vitals for {parsed_date}: " + ", ".join(f"{k}={v}" for k, v in values.items())
+        token = self.pending.stage(
+            self.session_id, "save_vitals", {"report_date": str(parsed_date), "values": values}, summary
+        )
+        return {
+            "staged": True,
+            "pending_token": token,
+            "report_date": str(parsed_date),
+            "preview": values,
+            "rejected": errors,
+            "instruction": (
+                "Not saved yet. Describe these values to the user and ask them to "
+                "confirm before calling confirm_pending_write with this token."
+            ),
+        }
+
     def confirm_pending_write(self, pending_token: str) -> dict[str, Any]:
         staged = self.pending.consume(self.session_id, pending_token)
         if staged is None:
@@ -637,7 +772,7 @@ class HealthToolset:
 
         tool_name = staged["tool_name"]
         payload = staged["payload"]
-        if tool_name == "save_lab_biomarkers":
+        if tool_name in ("save_lab_biomarkers", "save_vitals"):
             self.repo.save_medical(date.fromisoformat(payload["report_date"]), payload["values"])
             return {
                 "confirmed": True,
