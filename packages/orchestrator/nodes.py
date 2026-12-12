@@ -455,13 +455,7 @@ def personal_agent(state: ConversationState, session: Session) -> ConversationSt
     user-scoped tools. Every tool is bound to this caller's `user_id`, so it
     cannot address another user's rows whatever the model asks for.
     """
-    from packages.chains.personal import (
-        BOUNDED_LIST_CONTINUATION_HISTORY_LIMIT,
-        DOCUMENT_PREFIX,
-        PersonalAgent,
-        answer_about_document,
-        is_bare_list_continuation,
-    )
+    from packages.chains.personal import DOCUMENT_PREFIX, PersonalAgent, answer_about_document
     from packages.chains.providers import is_configured
     from packages.tools.health_tools import HealthToolset
 
@@ -546,20 +540,8 @@ def personal_agent(state: ConversationState, session: Session) -> ConversationSt
         return state
 
     conversation = ConversationRepository(session)
-    # A bare "give me more"/"continue" carries no content of its own — the
-    # earlier "list 50 benefits" request it refers back to can scroll out of
-    # the normal 6-turn window after just a couple of such rounds. Fetch
-    # deeper specifically for this case so bounded_list_instruction (and the
-    # model itself) can still find it. Not worth doing when a confirmation
-    # is pending — that case suppresses the bounded-list instruction
-    # entirely below, so there is nothing for the extra history to serve.
-    history_limit = (
-        BOUNDED_LIST_CONTINUATION_HISTORY_LIMIT
-        if is_bare_list_continuation(state.input.text) and not state.flags.has_pending_confirmation
-        else 6
-    )
     history = conversation.recent_turns(
-        state.request.session_id, state.request.user_id, limit=history_limit
+        state.request.session_id, state.request.user_id, limit=6
     )
     memory_summary = conversation.get_summary(state.request.session_id, state.request.user_id)
 
@@ -569,7 +551,6 @@ def personal_agent(state: ConversationState, session: Session) -> ConversationSt
         context=context,
         history=[{"role": t["role"], "content": t["content"] or ""} for t in history],
         memory_summary=memory_summary,
-        has_pending_confirmation=state.flags.has_pending_confirmation,
     )
 
     for completion in result.completions:
