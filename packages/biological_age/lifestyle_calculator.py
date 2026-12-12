@@ -34,7 +34,10 @@ data" and "confirmed none" at this layer.
 
 from __future__ import annotations
 
+import logging
 from typing import Any, Optional
+
+logger = logging.getLogger(__name__)
 
 CATEGORY_CAP_YEARS = 5.0
 
@@ -103,6 +106,22 @@ def _nutrition_delta(payload: Optional[dict[str, Any]]) -> float:
     return _clamp_category((NUTRITION_MIDPOINT - score) * NUTRITION_YEARS_PER_POINT)
 
 
+def _safe(name: str, fn, *args) -> float:
+    """Isolates one factor's computation from the other two. Write-time
+    validation (packages/storage/repositories/lifestyle.py,
+    validate_factor_payload) should already keep a non-numeric or malformed
+    value out of storage — this is the second line of defence for data
+    written before that validation existed, or any future bug: one bad
+    factor must contribute 0 and be logged, never take down the other two
+    or the whole calculation (same reasoning as every enrichment step in
+    apps/api/actions.py's biological_age_calculator handler)."""
+    try:
+        return fn(*args)
+    except Exception:
+        logger.warning("lifestyle '%s' factor skipped: malformed stored value", name, exc_info=True)
+        return 0.0
+
+
 def compute_lifestyle_delta(factors: dict[str, Any], sex: Optional[str] = None) -> dict[str, Any]:
     """`factors` is `{"smoking": {...} | None, "alcohol": {...} | None,
     "nutrition": {...} | None}` — any subset may be absent.
@@ -111,9 +130,9 @@ def compute_lifestyle_delta(factors: dict[str, Any], sex: Optional[str] = None) 
     missing or malformed factor simply contributes 0, same missing-aware
     philosophy as the rest of this package.
     """
-    smoking = _smoking_delta(factors.get("smoking"))
-    alcohol = _alcohol_delta(factors.get("alcohol"), sex)
-    nutrition = _nutrition_delta(factors.get("nutrition"))
+    smoking = _safe("smoking", _smoking_delta, factors.get("smoking"))
+    alcohol = _safe("alcohol", _alcohol_delta, factors.get("alcohol"), sex)
+    nutrition = _safe("nutrition", _nutrition_delta, factors.get("nutrition"))
     total = round(smoking + alcohol + nutrition, 2)
     return {
         "total_years": total,

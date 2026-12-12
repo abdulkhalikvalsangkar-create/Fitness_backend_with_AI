@@ -1402,12 +1402,17 @@ def handle_biological_age_calculator(
 
             stage = "biomarker_adjustment"
             try:
-                from packages.biological_age import compute_phenoage
+                from packages.biological_age import compute_biomarker_delta, compute_phenoage
 
                 markers = HealthRepository(session, principal.user_id).latest_biomarkers()
-                phenoage = compute_phenoage(markers, chronological_age)
-                if phenoage is not None:
-                    biomarker_years = round(phenoage - chronological_age, 2)
+                # compute_biomarker_delta caps the swing this layer can cause
+                # (packages/biological_age/phenoage_calculator.py —
+                # BIOMARKER_DELTA_CAP_YEARS); compute_phenoage alone is
+                # fetched separately only to show the raw PhenoAge number in
+                # the response, never used directly in the arithmetic below.
+                biomarker_years = compute_biomarker_delta(markers, chronological_age)
+                if biomarker_years is not None:
+                    phenoage = compute_phenoage(markers, chronological_age)
                     result.setdefault("adjustments", []).append(
                         {"layer": "biomarkers", "years": biomarker_years, "phenoage": phenoage}
                     )

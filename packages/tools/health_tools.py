@@ -26,7 +26,11 @@ from packages.health import build_history
 from packages.biological_age.biomarker_validator import convert_and_validate_many
 from packages.storage.repositories.conversation import ConversationRepository
 from packages.storage.repositories.health import KNOWN_METRICS, HealthRepository
-from packages.storage.repositories.lifestyle import KNOWN_FACTORS, LifestyleRepository
+from packages.storage.repositories.lifestyle import (
+    KNOWN_FACTORS,
+    LifestyleRepository,
+    validate_factor_payload,
+)
 from packages.storage.repositories.pending_write import PendingWriteRepository
 
 logger = logging.getLogger(__name__)
@@ -631,32 +635,28 @@ class HealthToolset:
             ),
         }
 
-    _LIFESTYLE_FACTOR_FIELDS = {
-        "smoking": ("years_active", "intensity_per_day", "years_since_quit"),
-        "alcohol": ("avg_drinks_per_week",),
-        "nutrition": ("score",),
-    }
-
     def save_lifestyle_factor(self, factor: str, **fields: Any) -> dict[str, Any]:
-        if factor not in KNOWN_FACTORS:
-            return {"error": f"'{factor}' is not one of {KNOWN_FACTORS}"}
+        """Validated by the same FACTOR_FIELDS ranges the app's own
+        lifestyle.sync action uses (packages/storage/repositories/lifestyle.py)
+        — a chat-driven value is never trusted further than a typed one.
+        Previously this path had no validation at all: a negative
+        years_active or a non-numeric value would either compute a
+        logically backwards contribution or crash compute_lifestyle_delta
+        for all three factors at once, silently."""
+        payload = {k: v for k, v in fields.items() if v is not None}
+        cleaned, error = validate_factor_payload(factor, payload)
+        if error:
+            return {"error": error}
 
-        expected = self._LIFESTYLE_FACTOR_FIELDS[factor]
-        payload = {k: fields[k] for k in expected if fields.get(k) is not None}
-        if not payload:
-            return {
-                "error": f"no fields supplied for factor '{factor}'; expected one of {expected}"
-            }
-
-        summary = f"{factor}: " + ", ".join(f"{k}={v}" for k, v in payload.items())
+        summary = f"{factor}: " + ", ".join(f"{k}={v}" for k, v in cleaned.items())
         token = self.pending.stage(
-            self.session_id, "save_lifestyle_factor", {"factor": factor, "fields": payload}, summary
+            self.session_id, "save_lifestyle_factor", {"factor": factor, "fields": cleaned}, summary
         )
         return {
             "staged": True,
             "pending_token": token,
             "factor": factor,
-            "preview": payload,
+            "preview": cleaned,
             "instruction": (
                 "Not saved yet. Describe this to the user and ask them to confirm "
                 "before calling confirm_pending_write with this token."

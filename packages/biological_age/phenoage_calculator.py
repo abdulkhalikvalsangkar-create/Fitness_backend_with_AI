@@ -15,7 +15,25 @@ This is a post-hoc adjustment layer, entirely independent of the
 physiological missing-aware model in `biological_age_calculator.py` — it
 never changes that model's inputs, training, or output; it produces its
 own age estimate from blood biomarkers only, used elsewhere as a delta
-(`PhenoAge - chronological_age`).
+(`PhenoAge - chronological_age` — see `compute_biomarker_delta`, not the
+subtraction done directly against `compute_phenoage`'s own return value).
+
+Known instability, confirmed live: the `ln(-0.00553 * ln(1 - M))` step is
+extremely sensitive as the mortality score M approaches 0 — a biomarker set
+that looks simply "very healthy" (e.g. a low CRP, since CRP is the one
+log-transformed input and its coefficient is positive) can push the RAW
+phenoage far outside any plausible age, in either direction, before the
+`_PHENOAGE_CLAMP` below ever sees it. One real case: age 40, with albumin
+45 g/L, creatinine 90 umol/L, glucose 5 mmol/L, CRP 0.130 mg/dL, lymphocyte
+35%, MCV 90 fL, WBC 12 (all individually unremarkable values) produced a
+RAW phenoage of -11.8 — clamped to the floor of 1.0. Subtracting
+chronological age from that CLAMPED floor value (1.0 - 40 = -39 years) is
+what then got added to the physiological model's own output, driving a
+40-year-old's predicted biological age down to 1.0. `compute_phenoage`'s
+own [1, 120] clamp exists to keep IT sane as a standalone number, but it is
+not sufficient to keep the DELTA sane once something this clamp caught is
+subtracted from chronological age — that second guard is
+`compute_biomarker_delta`'s job, not this function's.
 """
 
 from __future__ import annotations
@@ -103,3 +121,34 @@ def compute_phenoage(markers: dict[str, float], chronological_age: float) -> Opt
 
     phenoage = max(_PHENOAGE_CLAMP[0], min(_PHENOAGE_CLAMP[1], phenoage))
     return round(phenoage, 2)
+
+
+# OUR OWN CALIBRATION, not independently published — matches the lifestyle
+# layer's own GRAND_CAP_YEARS (lifestyle_calculator.py) for a consistent
+# "how much can any one self-reported/lab-derived layer move the number"
+# ceiling across the whole module. Exists specifically for the failure mode
+# documented above: a handful of individually-unremarkable biomarkers can
+# combine into a mathematically extreme PhenoAge, which must never be
+# allowed to swing the final result by tens of years.
+BIOMARKER_DELTA_CAP_YEARS = 15.0
+
+
+def compute_biomarker_delta(markers: dict[str, float], chronological_age: float) -> Optional[float]:
+    """The biomarker layer's contribution to biological age, in years —
+    `None` if `compute_phenoage` itself returns `None` (fewer than
+    `MIN_MARKERS_REQUIRED` present).
+
+    This is the function the biological-age calculator's enrichment step
+    should call, never `compute_phenoage(...) - chronological_age` directly:
+    that naive subtraction uses PhenoAge's own [1, 120] clamp, which bounds
+    PhenoAge as a standalone number but does nothing to bound the GAP
+    between it and chronological age once PhenoAge itself has been clamped
+    to an extreme — see this module's docstring for the real case that
+    produced a -39-year delta from an outwardly unremarkable biomarker set.
+    """
+    phenoage = compute_phenoage(markers, chronological_age)
+    if phenoage is None:
+        return None
+    delta = phenoage - float(chronological_age)
+    delta = max(-BIOMARKER_DELTA_CAP_YEARS, min(BIOMARKER_DELTA_CAP_YEARS, delta))
+    return round(delta, 2)

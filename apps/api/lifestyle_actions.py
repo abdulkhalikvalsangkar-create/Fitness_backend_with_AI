@@ -16,39 +16,20 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from apps.api.actions import action
-from apps.api.health_actions import _number
 from apps.api.security import Principal
 from apps.api.sleep_actions import _bad
-from packages.storage.repositories.lifestyle import KNOWN_FACTORS, LifestyleRepository
+from packages.storage.repositories.lifestyle import (
+    KNOWN_FACTORS,
+    LifestyleRepository,
+    validate_factor_payload,
+)
 from packages.storage.repositories.users import UserRepository
-
-# factor -> {field: (low, high)} — wide, plausible bounds (same spirit as
-# parameter_validator.py's NUMERIC_RANGES): meant to catch a typo or a unit
-# mistake, not to second-guess a real answer.
-FACTOR_FIELDS: dict[str, dict[str, tuple[float, float]]] = {
-    "smoking": {
-        "years_active": (0, 100),
-        "intensity_per_day": (0, 200),
-        "years_since_quit": (0, 100),
-    },
-    "alcohol": {"avg_drinks_per_week": (0, 200)},
-    "nutrition": {"score": (0, 100)},
-}
 
 
 def _validate_factor(factor: str, payload: Any) -> dict[str, float]:
-    if not isinstance(payload, dict):
-        raise _bad(f"'{factor}' must be an object")
-    fields = FACTOR_FIELDS[factor]
-    unknown = set(payload) - set(fields)
-    if unknown:
-        raise _bad(f"'{factor}' has unrecognised field(s): {', '.join(sorted(unknown))}")
-    cleaned: dict[str, float] = {}
-    for key, (low, high) in fields.items():
-        if key in payload and payload[key] is not None:
-            cleaned[key] = _number(payload[key], f"{factor}.{key}", low, high)
-    if not cleaned:
-        raise _bad(f"'{factor}' had no usable fields; expected one of {sorted(fields)}")
+    cleaned, error = validate_factor_payload(factor, payload)
+    if error:
+        raise _bad(error)
     return cleaned
 
 
