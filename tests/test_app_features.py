@@ -46,6 +46,12 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(dumped["pregnancy_status"], "none")
 
     def test_assistant_summary_does_not_render_date_of_birth(self) -> None:
+        # The assistant now derives an exact age in years from date_of_birth
+        # (packages/chains/personal.py's _exact_age), rather than only ever
+        # showing the coarse age_band — "what is my age" should answer with
+        # the real number, not a 10-year bucket. The privacy property this
+        # test exists for is unchanged: the raw date itself must still never
+        # appear in the rendered summary, only a derived integer.
         from packages.chains.personal import render_context_summary
         from packages.domain.models import UserContext
 
@@ -54,7 +60,8 @@ class ProfileTests(unittest.TestCase):
         )
         summary = render_context_summary(context)
         self.assertNotIn("1994", summary)
-        self.assertIn("25-34", summary)
+        self.assertNotIn("03-02", summary)
+        self.assertIn("age", summary)
 
 
 class ProductSummaryTests(unittest.TestCase):

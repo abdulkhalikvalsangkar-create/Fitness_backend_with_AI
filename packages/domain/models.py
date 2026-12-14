@@ -99,8 +99,10 @@ class SectionMeta(Base):
 class Profile(Base):
     display_name: Optional[str] = None
     # Returned by the `context` action so the app's Profile screen can fill its
-    # date picker. The assistant does not read it (chains/personal.py renders
-    # only age_band) — keep it out of any prompt-building code.
+    # date picker. The raw date itself must never be rendered into a prompt
+    # (chains/personal.py's render_context_summary only ever derives a whole-
+    # years integer from it via _exact_age, then discards the date) — the
+    # exact calendar date is the re-identifying part, not an age in years.
     date_of_birth: Optional[date] = None
     age_band: Optional[str] = None
     sex: Optional[str] = None

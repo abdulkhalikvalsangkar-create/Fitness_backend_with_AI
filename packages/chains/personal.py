@@ -225,6 +225,23 @@ def _language_instruction(reply_language: str) -> str:
     )
 
 
+def _exact_age(dob: Optional[date]) -> Optional[int]:
+    """Whole years since a date of birth, as of today. A pure derived
+    integer, never the date itself — the date_of_birth column stays out of
+    any prompt (packages/domain/models.py's Profile field docstring), the
+    same way raw DOB strings found in free text get masked before reaching
+    a provider (packages/chains/base.py's Masker). An age in years is not
+    the sensitive, re-identifying part; the exact calendar date is.
+    """
+    if dob is None:
+        return None
+    today = date.today()
+    years = today.year - dob.year
+    if (today.month, today.day) < (dob.month, dob.day):
+        years -= 1
+    return years
+
+
 def render_context_summary(context: Optional[UserContext], max_chars: int = 1500) -> str:
     """A summary, not the dataset (arch.md 6.2)."""
     if context is None:
@@ -236,8 +253,14 @@ def render_context_summary(context: Optional[UserContext], max_chars: int = 1500
     bits = []
     if profile.display_name:
         bits.append(f"name {profile.display_name}")
-    if profile.age_band:
-        bits.append(f"age {profile.age_band}")
+    exact_age = _exact_age(profile.date_of_birth)
+    if exact_age is not None:
+        # Exact age answers "how old am I" directly, without the model doing
+        # its own (unreliable) date arithmetic from a band like "25-34" —
+        # and without ever seeing the date of birth itself.
+        bits.append(f"age {exact_age}")
+    elif profile.age_band:
+        bits.append(f"age band {profile.age_band} (exact date of birth not on file)")
     if profile.sex:
         bits.append(profile.sex)
     if profile.height_cm:
