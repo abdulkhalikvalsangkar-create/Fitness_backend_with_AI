@@ -257,8 +257,18 @@ def render_context_summary(context: Optional[UserContext], max_chars: int = 1500
     if exact_age is not None:
         # Exact age answers "how old am I" directly, without the model doing
         # its own (unreliable) date arithmetic from a band like "25-34" —
-        # and without ever seeing the date of birth itself.
-        bits.append(f"age {exact_age}")
+        # and without ever seeing the date of birth itself. Spelling out
+        # that this IS computed from a date of birth on file matters: with
+        # just a bare number, the model has no way to tell "exact, derived
+        # today" apart from "a self-reported figure that might be stale",
+        # and will happily invent a caveat about not having a date of birth
+        # on file — wrong, and confusing, since one is exactly why this
+        # number exists.
+        bits.append(
+            f"age {exact_age} (their exact current age — already computed "
+            "today from the date of birth on file; do not say you lack a "
+            "date of birth or that this figure might be outdated)"
+        )
     elif profile.age_band:
         bits.append(f"age band {profile.age_band} (exact date of birth not on file)")
     if profile.sex:

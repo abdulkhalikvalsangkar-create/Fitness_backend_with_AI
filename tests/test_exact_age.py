@@ -65,6 +65,19 @@ class RenderContextSummaryAgeTests(unittest.TestCase):
         summary = render_context_summary(context)
         self.assertNotIn("1994", summary)
 
+    def test_the_summary_says_the_age_is_already_computed_from_a_dob_on_file(self) -> None:
+        # Real bug: with just a bare "age 22" in the summary, the model had
+        # no way to tell this apart from a self-reported figure, and
+        # invented a caveat ("I don't have a date of birth stored... let me
+        # know if that's out of date") that was flatly wrong -- the date of
+        # birth is exactly where the number came from. The summary line
+        # must say so explicitly, in words the model can't reasonably
+        # contradict.
+        context = self._context_with(date_of_birth=date(1994, 1, 1))
+        summary = render_context_summary(context)
+        self.assertIn("date of birth on file", summary)
+        self.assertIn("do not say you lack a", summary)
+
     def test_falls_back_to_age_band_when_no_date_of_birth(self) -> None:
         context = self._context_with(date_of_birth=None, age_band="25-34")
         summary = render_context_summary(context)
