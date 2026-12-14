@@ -119,7 +119,25 @@ EXAMPLES
   about an earlier refusal) -> PERSONAL, same as "what is my name" — it is
   still a question about the user's own profile, just phrased as a
   complaint. Do not classify a follow-up to an in-scope question as
-  OFF_TOPIC merely because it mentions a prior refusal."""
+  OFF_TOPIC merely because it mentions a prior refusal.
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+RECENT CONVERSATION, WHEN GIVEN
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+You may be given a few of the most recent turns of the conversation before
+the message to classify. That context is for understanding what the LATEST
+message refers to — classify the latest message, not the context by itself.
+A short follow-up often carries no topic words of its own and would look
+OFF_TOPIC in isolation, but is clearly in scope once tied to what it follows:
+- Previous turn: user asked an in-scope question (e.g. what languages this
+  assistant answers in, or anything about the app/assistant itself); latest
+  message: "ok then tell me in hindi" -> PERSONAL (a follow-up asking for
+  the same, already in-scope answer in a different language), NOT OFF_TOPIC.
+- Previous turn: assistant offered to save a value or asked the user to
+  confirm something; latest message: "yes" / "haan" / "go ahead" -> PERSONAL,
+  not SMALLTALK, even though "yes" alone carries no topic.
+When there is no context, or the context does not clarify the latest
+message, classify it on its own as the rules above describe."""
 
 
 class RouterClassifier(Chain):
@@ -130,7 +148,9 @@ class RouterClassifier(Chain):
     max_tokens = 200
     system_prompt = SYSTEM
 
-    def classify(self, message: str) -> Optional[tuple[RouteLabel, float, str]]:
+    def classify(
+        self, message: str, *, recent_context: Optional[str] = None
+    ) -> Optional[tuple[RouteLabel, float, str]]:
         """Returns (label, confidence, rationale), or None if the call failed."""
         if not message or not message.strip():
             return None
@@ -138,8 +158,11 @@ class RouterClassifier(Chain):
         # A long message is a paste, not a question; the first part carries the
         # intent and the rest just costs tokens.
         excerpt = message.strip()[:600]
+        prompt = f"Message: {excerpt}"
+        if recent_context:
+            prompt = f"Recent conversation:\n{recent_context[:600]}\n\n{prompt}"
 
-        result = self.run_structured(f"Message: {excerpt}", Classification)
+        result = self.run_structured(prompt, Classification)
         if not result.ok or result.value is None:
             logger.info("S4 classifier unavailable (%s); router falls back", result.error)
             return None

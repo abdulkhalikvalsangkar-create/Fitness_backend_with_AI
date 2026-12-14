@@ -22,7 +22,9 @@ def state(message: str = "hi", display_name: str = "Abdul Khalik") -> mock.Mock:
     value.input.text = message
     value.context.profile.display_name = display_name
     value.flags.degraded_sources = []
+    value.flags.reply_language = "English"
     value.telemetry.token_costs = []
+    value.history = []
     return value
 
 

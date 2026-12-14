@@ -209,6 +209,7 @@ class Router:
         has_attachments: bool = False,
         scan_type: Optional[str] = None,
         has_pending_confirmation: bool = False,
+        recent_context: Optional[str] = None,
     ) -> RouterOutcome:
         normalised = normalise_question(text)
         flags = self._safety_triage(text)
@@ -246,7 +247,7 @@ class Router:
             return RouterOutcome(decision=decision, faq_hits=hits, safety_flags=flags)
 
         # S3 (semantic cache) is probed by the pipeline right after routing.
-        s4 = self._stage_llm(text)
+        s4 = self._stage_llm(text, recent_context=recent_context)
         if s4 is not None:
             return RouterOutcome(
                 decision=s4, faq_hits=self._deferred_hits, safety_flags=flags
@@ -468,12 +469,12 @@ class Router:
             hits,
         )
 
-    def _stage_llm(self, text: str) -> Optional[RouteDecision]:
+    def _stage_llm(self, text: str, recent_context: Optional[str] = None) -> Optional[RouteDecision]:
         """S4 — the only stage that spends money, and only on the ambiguous band."""
         if not is_configured():
             return None
 
-        outcome = RouterClassifier().classify(text)
+        outcome = RouterClassifier().classify(text, recent_context=recent_context)
         if outcome is None:
             return None
 

@@ -19,6 +19,7 @@ from datetime import date
 from typing import Any, Optional
 
 from packages.chains.base import Masker
+from packages.chains.language import SUPPORTED_LANGUAGES
 from packages.chains.providers import (
     Completion,
     DataPolicy,
@@ -30,6 +31,22 @@ from packages.domain.models import UserContext
 from packages.tools.health_tools import MAX_TOOL_ROUNDS, TOOL_SCHEMAS, HealthToolset
 
 logger = logging.getLogger(__name__)
+
+# The language DETECTOR (packages/chains/language.py) only decides which
+# language to reply in; nothing told the model what it is actually allowed
+# to claim when asked about its own language support, so it answered "what
+# languages can you speak" from general training knowledge and listed
+# languages (Urdu, Arabic, ...) this app does not support. This line fixes
+# that by naming the real, current list — kept in one place so it can never
+# drift from SUPPORTED_LANGUAGES.
+_LANGUAGE_CAPABILITY_NOTE = (
+    "\n\nIf asked what languages you support, speak, or can answer in — or any "
+    "similar question about your own language capability — say plainly that you "
+    "currently support exactly these, and no others: " + ", ".join(SUPPORTED_LANGUAGES) +
+    ". Do not name any language outside this list, even one you could technically "
+    "produce text in: this is about what this app supports right now, not what the "
+    "underlying model is capable of in general."
+)
 
 SYSTEM = """You are a health and fitness assistant inside a mobile app.
 
@@ -97,7 +114,7 @@ How to answer:
 British English, second person. Warm, approachable and encouraging, like a
 knowledgeable friend rather than a clinical report — but still direct:
 answer first, keep the warmth in the tone and phrasing, not in extra
-padding or hedging."""
+padding or hedging.""" + _LANGUAGE_CAPABILITY_NOTE
 
 
 @dataclass
@@ -212,19 +229,21 @@ CASUAL_SYSTEM = (
     "health advice, political, religious, or any other substantive question here, "
     "even if it's folded into the same message — if there's a real question hiding "
     "in there, gently note you're happy to help with health/fitness topics, without "
-    "actually answering the other part."
-)
+    "actually answering the other part. The one exception: if they ask specifically "
+    "what languages you support or can answer in, you may answer that directly here."
+) + _LANGUAGE_CAPABILITY_NOTE
 
 
 def casual_reply(
     first_name: Optional[str], message: str, reply_language: str = "English"
 ) -> AgentResult:
     """A short, varied reply for pure small talk. Deliberately one call, no
-    tools, no conversation history (nothing in a bare greeting depends on
-    it), and the cheap model class — this path exists specifically so a
-    plain "hi" doesn't cost what a real question costs, per this package's
-    router (arch.md P5); it just no longer has to be a fixed string to stay
-    cheap.
+    tools, no conversation history (a bare "hi"/"thanks"/"bye" needs none —
+    the router's S4 classifier and the full personal agent are where
+    conversational context actually earns its cost, not here), and the
+    cheap model class — this path exists specifically so a plain "hi"
+    doesn't cost what a real question costs, per this package's router
+    (arch.md P5); it just no longer has to be a fixed string to stay cheap.
     """
     result = AgentResult()
     system = CASUAL_SYSTEM
@@ -300,7 +319,7 @@ DOCUMENT_SYSTEM = (
     "data-entry or upload feature.\n\n"
     "Be warm and approachable, like a knowledgeable friend going through the "
     "results with them — not a clinical printout — while staying concise and plain."
-)
+) + _LANGUAGE_CAPABILITY_NOTE
 
 # Only the write tools (plus the confirm step) make sense here — a document
 # question needs no read tools (everything it needs is already in the

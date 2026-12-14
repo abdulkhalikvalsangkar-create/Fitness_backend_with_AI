@@ -74,6 +74,31 @@ def guard_in(state: ConversationState, session: Session) -> ConversationState:
     return state
 
 
+def load_history(state: ConversationState, session: Session) -> ConversationState:
+    """Fetch this session's recent turns once, early, so every later node
+    that wants conversational continuity reads the same data instead of
+    each querying separately: language detection's short-message handling,
+    the router's S4 classifier (a context-free follow-up like "tell me in
+    Hindi" needs to see the question it refers to), and casual/small-talk
+    replies, which previously carried no memory of the conversation at all.
+    """
+    state.history = ConversationRepository(session).recent_turns(
+        state.request.session_id, state.request.user_id, limit=6
+    )
+    return state
+
+
+def _format_recent_context(history: Optional[list[dict]], limit: int = 4) -> Optional[str]:
+    """Render the tail of state.history as plain "role: content" lines, for
+    anything that wants conversational context in a prompt. None when there
+    is nothing to show, so callers can skip an empty context block entirely
+    rather than printing a blank header."""
+    if not history:
+        return None
+    lines = [f"{t.get('role', '?')}: {t['content']}" for t in history[-limit:] if t.get("content")]
+    return "\n".join(lines) if lines else None
+
+
 def detect_language(state: ConversationState, session: Session) -> ConversationState:
     """First layer (runs before routing): decide which language the reply
     should be in.
@@ -113,15 +138,9 @@ def detect_language(state: ConversationState, session: Session) -> ConversationS
     if len(text.strip()) <= 12:
         # A bare "yes"/"ok"/"ha" carries no language signal of its own;
         # let the detector see what language the conversation has been in
-        # rather than guessing blind.
-        conversation = ConversationRepository(session)
-        history = conversation.recent_turns(
-            state.request.session_id, state.request.user_id, limit=4
-        )
-        if history:
-            recent_context = "\n".join(
-                f"{t['role']}: {t['content']}" for t in history if t.get("content")
-            )
+        # rather than guessing blind. state.history was already fetched by
+        # load_history() -- no separate query here.
+        recent_context = _format_recent_context(state.history, limit=4)
         logger.info(
             "turn %s language detection: short message (%d chars), recent context %s",
             state.request.turn_id,
@@ -345,12 +364,20 @@ def route(state: ConversationState, session: Session) -> ConversationState:
     except Exception:
         logger.warning("could not check pending-write state; routing as usual", exc_info=True)
 
+    # A short, context-free follow-up ("ok then tell me in hindi") carries no
+    # topic words of its own; without the question it answers, the S4
+    # classifier has nothing to tie it to and drops it to OFF_TOPIC. Giving
+    # it the last couple of exchanges lets it recognise the follow-up for
+    # what it is.
+    recent_context = _format_recent_context(state.history, limit=4)
+
     outcome = Router(session).route(
         state.input.text,
         locale=state.request.locale,
         has_attachments=bool(state.input.attachments),
         scan_type=state.input.scan_type,
         has_pending_confirmation=pending,
+        recent_context=recent_context,
     )
     state.route = outcome.decision
     state.candidates.faq_hits = outcome.faq_hits
@@ -646,9 +673,9 @@ def personal_agent(state: ConversationState, session: Session) -> ConversationSt
         return state
 
     conversation = ConversationRepository(session)
-    history = conversation.recent_turns(
-        state.request.session_id, state.request.user_id, limit=6
-    )
+    # state.history was already fetched by load_history() near the start of
+    # the turn -- reused here rather than querying the same rows again.
+    history = state.history
     memory_summary = conversation.get_summary(state.request.session_id, state.request.user_id)
 
     toolset = HealthToolset(session, state.request.user_id, state.request.session_id)

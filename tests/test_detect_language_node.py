@@ -20,6 +20,7 @@ def state(message: str = "hello") -> mock.Mock:
     value.flags.language_supported = True
     value.request.session_id = "s1"
     value.request.user_id = "u1"
+    value.history = []
     return value
 
 
@@ -63,16 +64,16 @@ class DetectLanguageNodeTests(unittest.TestCase):
         self.assertFalse(value.flags.language_supported)
 
     def test_short_message_passes_recent_conversation_as_context(self) -> None:
+        # state.history is populated once, earlier in the pipeline, by
+        # nodes.load_history() — detect_language only reads it here, it
+        # does not query the database itself.
         value = state("ha")
-        conversation_repo = mock.Mock()
-        conversation_repo.recent_turns.return_value = [
+        value.history = [
             {"role": "assistant", "content": "क्या आप इसे सेव करना चाहते हैं?"}
         ]
         with mock.patch("packages.chains.providers.is_configured", return_value=True), mock.patch(
             "packages.chains.language.LanguageDetector"
-        ) as detector_cls, mock.patch(
-            "packages.orchestrator.nodes.ConversationRepository", return_value=conversation_repo
-        ):
+        ) as detector_cls:
             detector_cls.return_value.detect.return_value = ("Hindi", True, "confirmation in Hindi")
             detector_cls.return_value.costs = []
             nodes.detect_language(value, mock.Mock())

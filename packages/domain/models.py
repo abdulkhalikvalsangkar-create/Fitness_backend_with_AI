@@ -523,6 +523,14 @@ class ConversationState(Base):
     payload: Optional[AnswerPayload] = None
     telemetry: Telemetry = Field(default_factory=Telemetry)
     flags: Flags = Field(default_factory=Flags)
+    # This session's recent turns (role/content dicts, oldest first), fetched
+    # once by nodes.load_history() near the start of the turn. Every node
+    # that wants conversational continuity -- language detection for a short
+    # ambiguous message, the router's S4 classifier (so a context-free
+    # follow-up like "tell me in Hindi" is still tied to the in-scope
+    # question it refers to), and casual/small-talk replies -- reads this
+    # instead of each querying the database separately.
+    history: list[dict[str, Any]] = Field(default_factory=list)
 
     @property
     def blocked(self) -> bool:

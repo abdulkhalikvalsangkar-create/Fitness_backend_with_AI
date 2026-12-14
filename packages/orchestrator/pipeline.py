@@ -98,8 +98,8 @@ def new_state(
 
 
 def run_turn(state: ConversationState, session: Session) -> ConversationState:
-    """ingest -> guard_in -> detect_language -> context_build -> router ->
-    [cache probe] -> branch -> compose -> guard_out -> persist."""
+    """ingest -> guard_in -> load_history -> detect_language -> context_build
+    -> router -> [cache probe] -> branch -> compose -> guard_out -> persist."""
 
     _timed(state, "ingest", lambda: nodes.ingest(state, session))
     _timed(state, "guard_in", lambda: nodes.guard_in(state, session))
@@ -113,6 +113,9 @@ def run_turn(state: ConversationState, session: Session) -> ConversationState:
         _flush_trace(state, session)
         return state
 
+    # One DB read, reused by detect_language, the router's S4 classifier and
+    # every small-talk/personal reply that wants conversational continuity.
+    _timed(state, "load_history", lambda: nodes.load_history(state, session))
     _timed(state, "detect_language", lambda: nodes.detect_language(state, session))
 
     if not state.flags.language_supported:
