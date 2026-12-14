@@ -45,7 +45,10 @@ _LANGUAGE_CAPABILITY_NOTE = (
     "currently support exactly these, and no others: " + ", ".join(SUPPORTED_LANGUAGES) +
     ". Do not name any language outside this list, even one you could technically "
     "produce text in: this is about what this app supports right now, not what the "
-    "underlying model is capable of in general."
+    "underlying model is capable of in general. If the user asks you to LIST or "
+    "enumerate them (not just name them in passing), present them as a numbered "
+    "vertical list, one language per line — never run them together as inline, "
+    "comma-separated prose when a list was specifically asked for."
 )
 
 SYSTEM = """You are a health and fitness assistant inside a mobile app.
@@ -110,7 +113,11 @@ How to answer:
   your profile yet. Just confirm and I'll save it.**" Then list what you
   staged. Only call confirm_pending_write after the user explicitly
   confirms, in their own next message — never in the same turn you staged
-  something, and never on a vague reply or a question back from them. Once
+  something, and never on a vague reply or a question back from them. A
+  confirmation is valid in ANY of the languages you support, not only
+  English — "हाँ", "sí", "oui", "ja", "はい" (and their equivalents for "ok"/
+  "confirm"/"go ahead") count exactly the same as an English "yes"; judge
+  the user's intent, not which language they wrote it in. Once
   confirm_pending_write succeeds, say so just as plainly and clearly set
   apart, e.g. "**Done — that's saved to your profile now.**" A normal user
   has no reason to know these two steps (staging, then saving) even exist,
@@ -148,6 +155,60 @@ class AgentResult:
     def evidence_strings(self) -> list[str]:
         """Tool results as evidence, for the claim verifier."""
         return [f"{name}: {json.dumps(value, default=str)}" for name, value in self.data_fetched.items()]
+
+
+LIST_BATCH_SIZE = 10
+
+_LONG_LIST_INSTRUCTION = f"""
+
+This batching rule has a narrow trigger: it applies ONLY when the user
+explicitly asks for a specific count, a large/open-ended count, or "every"
+of something (e.g. "list 50 benefits", "give me 30 tips", "name every X",
+"as many as you can") — and ONLY when more than {LIST_BATCH_SIZE} actually
+exist to give. It does NOT apply just because an ordinary answer happens to
+come out as a short numbered list: reporting the lab values you found
+(whether that's 5, 9, or any other number), listing someone's allergies or
+medications, naming a few workout options, or any other case where the
+list length is simply however many real items exist — none of that is
+"the user asking for N things," so never cap it and never add a "want
+more?" offer there, no matter how many items it naturally has.
+
+When the narrow trigger above DOES apply: give only the first
+{LIST_BATCH_SIZE} in this reply — one per line, as usual — then end with a
+short, plain note that there are more and they can ask for the rest (e.g.
+"Want the next {LIST_BATCH_SIZE}?"). Do not produce more than
+{LIST_BATCH_SIZE} items in a single reply even when a larger number was
+explicitly requested.
+
+If the user then asks for more (in any language — this is about what they
+mean, not which words or which of the languages you support they used: "give
+me more", "continue", "next {LIST_BATCH_SIZE}", "keep going", "what else",
+or the equivalent in Hindi/Spanish/French/German/Japanese) and you can see
+your own earlier reply listing items in the conversation above, CONTINUE
+that same list from the next number onward (e.g. {LIST_BATCH_SIZE + 1},
+{LIST_BATCH_SIZE + 2}, ...) — never restart at 1, never repeat an earlier
+item, and keep the same topic, order and one-per-line formatting (reply in
+whichever language this turn's reply should be in, same as any other
+message). Stop offering more once the requested total, or what you can
+reasonably support, is reached.
+
+Even within that narrow trigger, a bare "yes", "ok", "sure" or "confirm" —
+in English or any other supported language — is still ambiguous on its own:
+it could be answering something else entirely (e.g. confirming a save), so
+only treat a message as "continue the list" when it clearly asks for more
+content, never from a bare affirmative alone."""
+
+_PENDING_CONFIRMATION_LIST_NOTE = """
+
+A save you staged is currently awaiting the user's confirmation. If their
+message could be answering that — a short "yes", "ok", "confirm", "no",
+"continue", "go ahead", "more" or similar, IN ANY LANGUAGE (e.g. "हाँ",
+"sí", "oui", "ja", "はい" are all just as valid a "yes" as the English
+word) — treat it as the confirmation reply. This applies even to words that
+would normally sound like "continue the list" (like "continue" or "more")
+— while a save is pending, read them as confirming the save instead, never
+as a request to continue any earlier list, even if a list was recently
+discussed."""
 
 
 def _language_instruction(reply_language: str) -> str:
@@ -324,7 +385,9 @@ DOCUMENT_SYSTEM = (
     "explicitly confirm. Only after they do, in their own next message, call "
     "confirm_pending_write with the token you were given — never call it in the "
     "same turn you staged something, and never treat silence, a vague reply, or a "
-    "question back from the user as confirmation. Once confirm_pending_write "
+    "question back from the user as confirmation. A confirmation in any supported "
+    "language counts the same as an English \"yes\" (e.g. \"हाँ\", \"sí\", \"oui\", "
+    "\"ja\", \"はい\") — judge their intent, not the language. Once confirm_pending_write "
     "succeeds, say so just as plainly and clearly set apart, e.g. \"**Done — that's "
     "saved to your profile now.**\" If no matching tool is offered, say plainly "
     "that you can't write to their record and that they should use the app's own "
@@ -445,6 +508,7 @@ class PersonalAgent:
         history: Optional[list[dict[str, str]]] = None,
         memory_summary: Optional[str] = None,
         reply_language: str = "English",
+        has_pending_confirmation: bool = False,
     ) -> AgentResult:
         result = AgentResult()
 
@@ -452,6 +516,14 @@ class PersonalAgent:
         if memory_summary:
             system += f"\n\nWHAT YOU REMEMBER — {memory_summary[:600]}"
         system += _language_instruction(reply_language)
+        # A pending save confirmation takes priority over the list-batching
+        # convention: a bare "yes" must always mean "confirm", never "give me
+        # the next batch", so the batching instruction is suppressed entirely
+        # for this one turn rather than left to compete with it.
+        if has_pending_confirmation:
+            system += _PENDING_CONFIRMATION_LIST_NOTE
+        else:
+            system += _LONG_LIST_INSTRUCTION
 
         messages: list[dict[str, Any]] = [{"role": "system", "content": system}]
         for turn in (history or [])[-6:]:

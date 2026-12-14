@@ -8,6 +8,7 @@ replaced by a LangGraph `StateGraph` in phase 2 without touching this file.
 from __future__ import annotations
 
 import logging
+import re
 from typing import Optional
 
 from sqlalchemy.orm import Session
@@ -685,6 +686,7 @@ def personal_agent(state: ConversationState, session: Session) -> ConversationSt
         history=[{"role": t["role"], "content": t["content"] or ""} for t in history],
         memory_summary=memory_summary,
         reply_language=state.flags.reply_language,
+        has_pending_confirmation=state.flags.has_pending_confirmation,
     )
 
     for completion in result.completions:
@@ -992,9 +994,75 @@ def guard_out(state: ConversationState, session: Session) -> ConversationState:
         state.payload.confidence = 0.0
         state.payload.confidence_reason = "no blocks were produced"
 
+    _normalize_list_formatting(state)
     _verify_product_claims(state)
     _verify_entailment(state)
     return state
+
+
+# A list marker: a bare integer, a period, then real whitespace. Requiring
+# whitespace after the period (not just "\d+\.") is what keeps this from
+# ever matching an ordinary decimal like "7.5 mg" -- there, the period is
+# followed immediately by another digit, not a space.
+_LIST_MARKER_RE = re.compile(r"(?<!\d)(\d{1,3})\.\s+")
+
+
+def _normalize_list_formatting(state: ConversationState, min_run_length: int = 3) -> None:
+    """Deterministic fix for a known model quirk, not a formatting request
+    the prompt alone has been able to guarantee: asked for a long numbered
+    list, the model starts one item per line, then partway through collapses
+    into dense runs like "11. X. 12. Y. 13. Z." crammed onto a single line --
+    even with an explicit instruction not to (seen live: a 50-item list
+    stayed one-per-line for items 1-10, then ran the rest together).
+
+    This finds any run of at least `min_run_length` CONSECUTIVE integers
+    (N, N+1, N+2, ...), each followed by ". ", and forces a line break before
+    every one that is not already at the start of a line. A stray "25." that
+    just happens to end an ordinary sentence is never, by itself, part of
+    such a run -- two or three coincidental, perfectly sequential numbers in
+    unrelated sentences are not a pattern that happens in real prose -- so
+    this never touches ordinary paragraphs, only genuine numbered lists.
+    """
+    if state.payload is None:
+        return
+
+    for block in state.payload.blocks:
+        if block.type is not BlockType.TEXT or not block.text:
+            continue
+        block.text = _renumber_crammed_list(block.text, min_run_length)
+
+
+def _renumber_crammed_list(text: str, min_run_length: int = 3) -> str:
+    matches = list(_LIST_MARKER_RE.finditer(text))
+    if len(matches) < min_run_length:
+        return text
+
+    numbers = [int(m.group(1)) for m in matches]
+    in_run = [False] * len(matches)
+    run_start = 0
+    for i in range(1, len(numbers) + 1):
+        if i == len(numbers) or numbers[i] != numbers[i - 1] + 1:
+            if i - run_start >= min_run_length:
+                for j in range(run_start, i):
+                    in_run[j] = True
+            run_start = i
+
+    if not any(in_run):
+        return text
+
+    pieces: list[str] = []
+    cursor = 0
+    for match, listy in zip(matches, in_run):
+        start = match.start()
+        chunk = text[cursor:start]
+        if listy and chunk and not chunk.endswith("\n"):
+            # Drop a trailing space before the break so it doesn't become a
+            # line that starts with a leading space.
+            chunk = chunk.rstrip(" ") + "\n"
+        pieces.append(chunk)
+        cursor = start
+    pieces.append(text[cursor:])
+    return "".join(pieces)
 
 
 def _verify_entailment(state: ConversationState) -> None:
