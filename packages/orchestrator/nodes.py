@@ -14,7 +14,7 @@ from typing import Optional
 from sqlalchemy.orm import Session
 
 from packages.cache import CacheService, build_cache_key, context_fingerprint
-from packages.common.text import normalise_question
+from packages.common.text import normalise_question, sha256_hex
 from packages.config import get_settings
 from packages.domain.enums import (
     BlockType,
@@ -354,6 +354,35 @@ def _build_live(health: HealthRepository, section: str) -> dict:
         return {}
 
 
+# Best-effort match for the model's own continuation offer (the exact
+# wording in personal.py's _LONG_LIST_INSTRUCTION is only a suggestion, e.g.
+# "Want the next 10?" or "I'll keep going if you want the rest" -- both seen
+# live). Used only to decide whether an ambiguous "ok"/"cool"/"great" should
+# skip the router's free greeting shortcut; a missed match just falls back
+# to today's existing behaviour, never worse.
+_LIST_CONTINUATION_OFFER_RE = re.compile(
+    r"want\s+(the\s+)?next|want\s+more|"
+    r"(like\s+(me\s+)?to\s+)?continue|keep\s+going|"
+    r"if\s+you\s+want\s+(the\s+)?(rest|more)|"
+    r"ask\s+for\s+(the\s+)?(rest|more)|"
+    r"let\s+me\s+know\s+if\s+you.{0,20}(more|continue|rest)",
+    re.IGNORECASE,
+)
+
+
+def _last_reply_offered_more(history: Optional[list[dict]]) -> bool:
+    if not history:
+        return False
+    for turn in reversed(history):
+        if turn.get("role") == "assistant":
+            return bool(_LIST_CONTINUATION_OFFER_RE.search(str(turn.get("content") or "")))
+        if turn.get("role") == "user":
+            # No assistant turn since the user's own last message: nothing
+            # to check against.
+            return False
+    return False
+
+
 def route(state: ConversationState, session: Session) -> ConversationState:
     from packages.storage.repositories.pending_write import PendingWriteRepository
 
@@ -379,6 +408,7 @@ def route(state: ConversationState, session: Session) -> ConversationState:
         scan_type=state.input.scan_type,
         has_pending_confirmation=pending,
         recent_context=recent_context,
+        has_pending_list_offer=_last_reply_offered_more(state.history),
     )
     state.route = outcome.decision
     state.candidates.faq_hits = outcome.faq_hits
@@ -459,6 +489,44 @@ def _cache_locale_for(state: ConversationState) -> str:
     return f"{state.request.locale}:{state.flags.reply_language}"
 
 
+# A message this short or shorter is treated as potentially context-
+# dependent for caching purposes — "yes", "more", "continue", "next 10
+# please" all fit under it, while a genuine self-contained question like
+# "what are the 5 pillars of good health" (38 chars) does not. Picked
+# generously above the longest realistic continuation/confirmation phrase,
+# in English or translated, rather than tuned to a specific example.
+_SHORT_MESSAGE_HISTORY_THRESHOLD = 24
+
+
+def _history_fingerprint(state: ConversationState, limit: int = 6) -> str:
+    """A short hash of the recent turns actually fed into the model for this
+    route, so a cached answer is never reused across two different points
+    in a conversation that happen to share the same bare text.
+
+    Only called for RouteLabel.PERSONAL, and only for a short message (see
+    _SHORT_MESSAGE_HISTORY_THRESHOLD) — PersonalAgent.run() is the only path
+    that threads state.history into the prompt at all, but a long,
+    self-contained question means the same thing regardless of what came
+    before it, so it stays cacheable and reusable across unrelated chatter
+    in between, exactly as before this existed. Only a short reply is
+    actually ambiguous enough to need this.
+
+    Real bug this closes, seen live: a 25-item list capped at 10 per reply;
+    the user said "yes" to get items 11-20, then said "yes" again to get
+    21-30 — and was served the cached 11-20 reply right back. Both "yes"
+    messages were otherwise identical cache keys (same text, route, scope,
+    context fingerprint, locale); only the conversation history leading up
+    to each "yes" actually differed, and the key never looked at it.
+    """
+    if not state.history:
+        return "nohistory"
+    tail = state.history[-limit:]
+    basis = "|".join(
+        f"{t.get('role', '?')}:{str(t.get('content') or '')[:300]}" for t in tail
+    )
+    return sha256_hex(basis)[:16]
+
+
 def _cache_key_for(state: ConversationState):
     settings = get_settings()
     label = str(state.route.label.value) if state.route else "UNKNOWN"
@@ -483,11 +551,16 @@ def _cache_key_for(state: ConversationState):
     scope = state.request.user_id if (personal or faq_personalised) else "global"
 
     sections_used = state.context.sections_read() if state.context else []
+    fingerprint = context_fingerprint(state.context, sections_used)
+    is_short_message = len((state.input.text or "").strip()) <= _SHORT_MESSAGE_HISTORY_THRESHOLD
+    if state.route is not None and state.route.label is RouteLabel.PERSONAL and is_short_message:
+        fingerprint = f"{fingerprint}:{_history_fingerprint(state)}"
+
     return build_cache_key(
         state.input.text,
         label,
         scope=scope,
-        fingerprint=context_fingerprint(state.context, sections_used),
+        fingerprint=fingerprint,
         locale=_cache_locale_for(state),
         prompt_version=settings.prompt_version,
         model_id=settings.models.large_model,
@@ -1187,6 +1260,52 @@ def _verify_product_claims(state: ConversationState) -> None:
                 )
 
 
+def _store_cache_entry(
+    key,
+    payload,
+    *,
+    category: Optional[str],
+    route_label: str,
+    locale: str,
+    embedding,
+    model_id: str,
+    has_safety_flags: bool,
+    turn_id: str,
+) -> None:
+    """Writes the cache row on its own connection and transaction, entirely
+    separate from the request's main session. See persist()'s own comment
+    for why: a SAVEPOINT on the shared session was tried first and proved
+    unsafe under a genuine deadlock, which rolls back the whole transaction
+    server-side, not just the savepoint. A separate connection means this
+    can fail in whatever way InnoDB likes without any chance of touching a
+    real write made earlier in the same request.
+    """
+    from packages.storage.db import get_session_factory
+
+    cache_session = get_session_factory()()
+    try:
+        CacheService(cache_session).store(
+            key,
+            payload,
+            category=category,
+            route_label=route_label,
+            locale=locale,
+            embedding=embedding,
+            model_id=model_id,
+            has_safety_flags=has_safety_flags,
+        )
+        cache_session.commit()
+    except Exception:
+        cache_session.rollback()
+        logger.warning(
+            "turn %s: cache store failed, continuing without caching it",
+            turn_id,
+            exc_info=True,
+        )
+    finally:
+        cache_session.close()
+
+
 def persist(state: ConversationState, session: Session) -> ConversationState:
     """Cache, log the turn, write traces. Runs after the response is assembled."""
     if state.payload is None:
@@ -1222,35 +1341,33 @@ def persist(state: ConversationState, session: Session) -> ConversationState:
             # computed successfully by this point. Two near-simultaneous
             # requests for the same question (a double-tap, a client retry)
             # upsert the same cache row and can deadlock in InnoDB; that must
-            # never turn a good answer into a 500. A SAVEPOINT (not a bare
-            # try/except) is what makes that safe: this whole request runs in
-            # one transaction, committed once at the very end, so swallowing
-            # the error here without one would leave the session in a
-            # "needs rollback" state that poisons every later statement in
-            # this turn — including the conversation-turn logging right
-            # below, and, worse, any real write earlier in this same turn
-            # (e.g. a user-confirmed confirm_pending_write) that hasn't been
-            # committed yet. The SAVEPOINT means only the cache write itself
-            # is undone on failure; everything else in this transaction is
-            # unaffected and still commits normally.
-            try:
-                with session.begin_nested():
-                    CacheService(session).store(
-                        key,
-                        state.payload,
-                        category=str(category.value) if category else None,
-                        route_label=str(state.route.label.value),
-                        locale=_cache_locale_for(state),
-                        embedding=embedding,
-                        model_id=settings.models.large_model,
-                        has_safety_flags=bool(state.flags.safety_flags),
-                    )
-            except Exception:
-                logger.warning(
-                    "turn %s: cache store failed, continuing without caching it",
-                    state.request.turn_id,
-                    exc_info=True,
-                )
+            # never turn a good answer into a 500, and — seen live in
+            # production — must never risk a real write made earlier in this
+            # same request (e.g. a user-confirmed confirm_pending_write).
+            #
+            # A SAVEPOINT was tried here first, on the theory that it isolates
+            # just this one statement. A real deadlock disproved that: InnoDB
+            # resolves a deadlock by rolling back the VICTIM'S WHOLE
+            # TRANSACTION, not just the active savepoint, so the subsequent
+            # "ROLLBACK TO SAVEPOINT" itself failed with "SAVEPOINT ... does
+            # not exist" — the savepoint was already gone, server-side, along
+            # with everything else in that transaction. This turn happened to
+            # have no other pending write to lose, but the next one might.
+            #
+            # A separate connection is what actually guarantees isolation: a
+            # deadlock on its own transaction cannot touch the main request's
+            # transaction at all, regardless of how the server resolves it.
+            _store_cache_entry(
+                key,
+                state.payload,
+                category=str(category.value) if category else None,
+                route_label=str(state.route.label.value),
+                locale=_cache_locale_for(state),
+                embedding=embedding,
+                model_id=settings.models.large_model,
+                has_safety_flags=bool(state.flags.safety_flags),
+                turn_id=state.request.turn_id,
+            )
 
     conversation = ConversationRepository(session)
     conversation.append_turn(
@@ -1292,33 +1409,41 @@ def _enqueue_profile_capture(state: ConversationState, session: Session) -> None
     losing a background capture is not worth turning a good response into a
     500.
 
-    The try/except alone is not enough for that promise: this whole request
-    runs in one transaction, committed once at the end (packages/storage/db.py
-    session_scope), so an uncaught DBAPI error (a deadlock, a lock-wait
-    timeout) leaves the session needing a rollback — the *next* use of it,
-    including the final commit, would then raise too, turning this "never
-    fails the turn" job into exactly the 500 it says it must not cause. A
-    SAVEPOINT (session.begin_nested()) contains the damage to this one
-    enqueue attempt instead.
+    Runs on its own connection and transaction, same reasoning and the same
+    real incident as _store_cache_entry: a SAVEPOINT on the shared session
+    does not actually isolate this from the request's other writes under a
+    genuine InnoDB deadlock, which rolls back the whole transaction
+    server-side — in this function's position (the very last thing persist()
+    does), that would mean losing the two conversation-turn rows just written
+    above it, not merely this job. `job.user_id` carries no foreign key, so
+    writing it before the main transaction's new user row (if any) commits is
+    safe — the worker will not pick the job up until long after this request
+    has committed anyway.
     """
     from packages.chains.capture import may_contain_profile_data
 
     if not may_contain_profile_data(state.input.text):
         return
 
+    from packages.storage.db import get_session_factory
+
+    job_session = get_session_factory()()
     try:
-        with session.begin_nested():
-            JobRepository(session).enqueue(
-                JobType.PROFILE_CAPTURE,
-                {
-                    "user_id": state.request.user_id,
-                    "session_id": state.request.session_id,
-                    "turn_id": state.request.turn_id,
-                    "messages": [{"role": "user", "content": state.input.text}],
-                },
-                user_id=state.request.user_id,
-                priority=200,  # behind anything the user is waiting on
-                idempotency_key=f"capture:{state.request.turn_id}",
-            )
+        JobRepository(job_session).enqueue(
+            JobType.PROFILE_CAPTURE,
+            {
+                "user_id": state.request.user_id,
+                "session_id": state.request.session_id,
+                "turn_id": state.request.turn_id,
+                "messages": [{"role": "user", "content": state.input.text}],
+            },
+            user_id=state.request.user_id,
+            priority=200,  # behind anything the user is waiting on
+            idempotency_key=f"capture:{state.request.turn_id}",
+        )
+        job_session.commit()
     except Exception:
+        job_session.rollback()
         logger.exception("could not enqueue profile capture for turn %s", state.request.turn_id)
+    finally:
+        job_session.close()

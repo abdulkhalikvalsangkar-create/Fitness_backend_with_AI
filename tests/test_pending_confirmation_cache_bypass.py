@@ -65,11 +65,17 @@ class PersistCacheWriteBypassTests(unittest.TestCase):
         cache.assert_not_called()
 
     def test_the_answer_is_cached_normally_once_nothing_is_pending(self) -> None:
+        # The cache write now runs on its own session (see
+        # packages/orchestrator/nodes.py::_store_cache_entry and
+        # tests/test_persist_cache_failure.py for why), so
+        # get_session_factory is stubbed out here too -- this test is only
+        # about whether CacheService.store gets called, not about real DB
+        # connectivity.
         state = self.state_with_payload()
         state.flags.has_pending_confirmation = False
         with mock.patch.object(nodes, "CacheService") as cache, mock.patch.object(
             nodes, "ConversationRepository"
-        ):
+        ), mock.patch("packages.storage.db.get_session_factory", return_value=mock.MagicMock()):
             nodes.persist(state, mock.MagicMock())
         cache.return_value.store.assert_called_once()
 

@@ -127,6 +127,8 @@ class CacheKeyLanguageScopingTests(unittest.TestCase):
         value.request.user_id = "u1"
         value.request.locale = "en"
         value.flags.reply_language = "Japanese"
+        value.input.text = "what languages can you answer in"
+        value.history = []
         with mock.patch("packages.orchestrator.nodes.build_cache_key") as build_key, mock.patch(
             "packages.orchestrator.nodes.context_fingerprint", return_value="fp"
         ), mock.patch("packages.orchestrator.nodes.get_settings") as settings:

@@ -91,6 +91,7 @@ class SmalltalkCacheScopingTests(unittest.TestCase):
         value.context = None
         value.request.user_id = "u1"
         value.request.locale = "en"
+        value.input.text = "hi"
         with mock.patch("packages.orchestrator.nodes.build_cache_key") as build_key, mock.patch(
             "packages.orchestrator.nodes.context_fingerprint", return_value="fp"
         ), mock.patch("packages.orchestrator.nodes.get_settings") as settings:

@@ -38,6 +38,15 @@ _GREETING = re.compile(
     r"\b[\s!.?]*$"
 )
 
+# Of the words _GREETING treats as smalltalk, these specific ones are also
+# exactly how someone would say "yes, continue" after the assistant offered
+# more of a batched list (arch.md 5.3's LIST_BATCH_SIZE convention in
+# packages/chains/personal.py): "ok", "cool", "great", "got it" all read
+# naturally either way. "hi", "bye", "thanks" etc. are never ambiguous like
+# this, so they are not included — only this narrow subset needs the extra
+# check below.
+_AMBIGUOUS_ACK = re.compile(r"^(ok|okay|cool|nice|great|got\s+it)\b[\s!.?]*$")
+
 _RESTAURANT = re.compile(
     r"\b(restaurant|cafe|café|diner|eatery|hotel|dhaba|outlet|branch|food\s+court)\b"
 )
@@ -210,6 +219,7 @@ class Router:
         scan_type: Optional[str] = None,
         has_pending_confirmation: bool = False,
         recent_context: Optional[str] = None,
+        has_pending_list_offer: bool = False,
     ) -> RouterOutcome:
         normalised = normalise_question(text)
         flags = self._safety_triage(text)
@@ -232,6 +242,7 @@ class Router:
             has_attachments=has_attachments,
             scan_type=scan_type,
             has_pending_confirmation=has_pending_confirmation,
+            has_pending_list_offer=has_pending_list_offer,
         )
         if s0 is not None:
             return RouterOutcome(decision=s0, faq_hits=[], safety_flags=flags)
@@ -321,6 +332,7 @@ class Router:
         has_attachments: bool,
         scan_type: Optional[str] = None,
         has_pending_confirmation: bool = False,
+        has_pending_list_offer: bool = False,
     ) -> Optional[RouteDecision]:
         # A staged write is awaiting a yes/no. Whatever the user says next —
         # "yes", "save it", "no don't", or something more conversational —
@@ -380,7 +392,15 @@ class Router:
                 rationale="empty message",
             )
 
-        if _GREETING.match(normalised):
+        # "ok"/"okay"/"cool"/"great"/"got it" are genuine smalltalk almost
+        # always — but when the assistant's last reply just offered to
+        # continue a batched list (packages/chains/personal.py's
+        # LIST_BATCH_SIZE convention), they are exactly how someone says
+        # "yes, continue". Skip the free, context-free shortcut only in that
+        # narrow case and let the real classifier (S4, which does see recent
+        # context) decide instead — every other greeting, and these same
+        # words with no pending list offer, keep the fast path unchanged.
+        if not (has_pending_list_offer and _AMBIGUOUS_ACK.match(normalised)) and _GREETING.match(normalised):
             return RouteDecision(
                 label=RouteLabel.SMALLTALK,
                 confidence=0.95,
