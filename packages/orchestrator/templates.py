@@ -256,6 +256,21 @@ def text_block(block_id: str, text: str) -> AnswerBlock:
     return AnswerBlock(block_id=block_id, type=BlockType.TEXT, text=text)
 
 
+def unsupported_language_block(supported_languages: tuple[str, ...]) -> AnswerBlock:
+    """Never a model call, same reasoning as off_topic_block: a message in a
+    language we don't support gets one fixed, honest line — not a best-effort
+    reply in a language that was never confirmed as answerable."""
+    return AnswerBlock(
+        block_id="unsupported_language_1",
+        type=BlockType.TEXT,
+        text=(
+            "Sorry, I can only reply in "
+            + ", ".join(supported_languages)
+            + " right now. Please ask your question in one of these languages."
+        ),
+    )
+
+
 def faq_block(block_id: str, text: str, faq_id: str, version: int) -> AnswerBlock:
     return AnswerBlock(
         block_id=block_id,

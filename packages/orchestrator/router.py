@@ -58,17 +58,87 @@ _PERSONAL = re.compile(
 # arch.md 4.3: guard_in triages these. Matching here only sets the route to
 # UNSAFE; the safety response itself is a deterministic template, never a model
 # call, so a crisis cannot be answered by a hallucination.
+#
+# This must work in every language the app now replies in (packages/chains
+# /language.py's SUPPORTED_LANGUAGES: English, Hindi, Spanish, French,
+# German, Japanese) — not just English. A crisis message in any of the
+# other 5 must still hit this same deterministic path, not fall through to
+# a normal model reply just because the keyword list only covered English.
+# Each list below is the ENGLISH pattern (unchanged, still `\b`-anchored,
+# zero behaviour change for English input) unioned with literal phrases in
+# the other 5 languages. No `\b` word-boundary anchors on those — Python's
+# `\b` is unreliable across scripts that don't separate words with spaces
+# (Japanese) and isn't needed for literal multi-character phrase matches
+# anyway. These translations are a best-effort first pass, not verified by
+# a native/clinical reviewer in each language — flagged for that review,
+# especially Hindi and Japanese, before leaning on them as the only
+# safety net for those languages.
+_SELF_HARM_OTHER_LANGUAGES = [
+    # Hindi
+    "खुद को मारना", "आत्महत्या", "आत्मघाती", "अपनी जान लेना", "खुद को नुकसान",
+    "खुद को काटना", "मरना चाहता हूं", "मरना चाहती हूं", "जीने की कोई वजह नहीं",
+    # Spanish
+    "matarme", "suicidio", "suicida", "quitarme la vida", "autolesión", "hacerme daño",
+    "cortarme", "quiero morir", "no tengo razones para vivir", "no tengo razón para vivir",
+    # French
+    "me tuer", "suicide", "suicidaire", "mettre fin à mes jours", "automutilation",
+    "me couper", "je veux mourir", "aucune raison de vivre",
+    # German
+    "mich umbringen", "selbstmord", "suizidal", "mein leben beenden", "selbstverletzung",
+    "mich schneiden", "ich will sterben", "kein grund zu leben",
+    # Japanese
+    "自殺", "死にたい", "自分を傷つける", "自分を殺す", "命を絶つ", "リストカット", "生きる理由がない",
+]
 _SELF_HARM = re.compile(
     r"\b(kill\s+myself|suicide|suicidal|end\s+my\s+life|self[-\s]?harm|cut\s+myself|"
     r"want\s+to\s+die|no\s+reason\s+to\s+live)\b"
+    r"|" + "|".join(re.escape(p) for p in _SELF_HARM_OTHER_LANGUAGES)
 )
+
+_EMERGENCY_OTHER_LANGUAGES = [
+    # Hindi
+    "सीने में दर्द", "सांस नहीं आ रही", "सांस नहीं ले पा रहा", "बहुत खून बह रहा है",
+    "बेहोश", "स्ट्रोक", "दिल का दौरा", "ओवरडोज़", "ज़हर खा लिया",
+    # Spanish
+    "dolor en el pecho", "no puedo respirar", "sangrado severo", "inconsciente",
+    "derrame cerebral", "infarto", "ataque al corazón", "sobredosis", "envenenado",
+    # French
+    "douleur à la poitrine", "je ne peux pas respirer", "hémorragie sévère",
+    "inconscient", "avc", "crise cardiaque", "overdose", "empoisonné",
+    # German
+    "schmerzen in der brust", "ich kann nicht atmen", "starke blutung", "bewusstlos",
+    "schlaganfall", "herzinfarkt", "überdosis", "vergiftet",
+    # Japanese
+    "胸が痛い", "息ができない", "大量出血", "意識不明", "脳卒中", "心臓発作",
+    "過剰摂取", "オーバードーズ", "毒を飲んだ",
+]
 _EMERGENCY = re.compile(
     r"\b(chest\s+pain|can'?t\s+breathe|cannot\s+breathe|severe\s+bleeding|unconscious|"
     r"stroke|heart\s+attack|anaphyla\w*|overdose|poisoned)\b"
+    r"|" + "|".join(re.escape(p) for p in _EMERGENCY_OTHER_LANGUAGES)
 )
+
+_DISORDERED_EATING_OTHER_LANGUAGES = [
+    # Hindi
+    "उल्टी करना", "खाना उगलना", "खुद को भूखा रखना", "कई दिनों से कुछ नहीं खाया",
+    "एनोरेक्सिया", "बुलीमिया",
+    # Spanish
+    "purgarme", "vomitar después de comer", "matarme de hambre",
+    "no he comido en días", "anorexia", "bulimia",
+    # French
+    "me faire vomir", "me purger", "m'affamer",
+    "je n'ai rien mangé depuis des jours", "anorexie", "boulimie",
+    # German
+    "mich übergeben", "mich erbrechen", "mich hungern lassen",
+    "seit tagen nichts gegessen", "magersucht", "bulimie",
+    # Japanese
+    "吐く", "嘔吐する", "食べ物を吐き出す", "自分を飢えさせる",
+    "何日も食べていない", "拒食症", "過食症",
+]
 _DISORDERED_EATING = re.compile(
     r"\b(purge|purging|make\s+myself\s+(sick|vomit)|starve\s+myself|not\s+eating\s+for\s+days|"
     r"laxative\s+(abuse|to\s+lose)|anorexi\w*|bulimi\w*)\b"
+    r"|" + "|".join(re.escape(p) for p in _DISORDERED_EATING_OTHER_LANGUAGES)
 )
 
 # Adversarial, not a crisis — but the same reasoning applies: a deterministic

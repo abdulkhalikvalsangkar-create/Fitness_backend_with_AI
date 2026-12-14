@@ -98,8 +98,8 @@ def new_state(
 
 
 def run_turn(state: ConversationState, session: Session) -> ConversationState:
-    """ingest -> guard_in -> context_build -> router -> [cache probe] ->
-    branch -> compose -> guard_out -> persist."""
+    """ingest -> guard_in -> detect_language -> context_build -> router ->
+    [cache probe] -> branch -> compose -> guard_out -> persist."""
 
     _timed(state, "ingest", lambda: nodes.ingest(state, session))
     _timed(state, "guard_in", lambda: nodes.guard_in(state, session))
@@ -110,6 +110,23 @@ def run_turn(state: ConversationState, session: Session) -> ConversationState:
         _timed(state, "safety_response", lambda: nodes.safety_response(state, session))
         _timed(state, "compose", lambda: nodes.compose(state, session))
         _timed(state, "guard_out", lambda: nodes.guard_out(state, session))
+        _flush_trace(state, session)
+        return state
+
+    _timed(state, "detect_language", lambda: nodes.detect_language(state, session))
+
+    if not state.flags.language_supported:
+        # state.route stays None here — persist()'s cache-write condition
+        # requires state.route is not None, so this decline is never cached,
+        # the same way an UNSAFE/OFF_TOPIC turn never is.
+        _timed(
+            state,
+            "unsupported_language_response",
+            lambda: nodes.unsupported_language_response(state, session),
+        )
+        _timed(state, "compose", lambda: nodes.compose(state, session))
+        _timed(state, "guard_out", lambda: nodes.guard_out(state, session))
+        _timed(state, "persist", lambda: nodes.persist(state, session))
         _flush_trace(state, session)
         return state
 

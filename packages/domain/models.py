@@ -499,6 +499,15 @@ class Flags(Base):
     # identical) and persist (never cache this turn's answer either, for
     # the same reason in reverse).
     has_pending_confirmation: bool = False
+    # Set by nodes.detect_language(). reply_language is always one of
+    # packages.chains.language.SUPPORTED_LANGUAGES — never the raw model
+    # output, which is checked against that list first. language_supported
+    # is False only when the detected language fell outside that list; in
+    # that case the turn short-circuits to a decline response and
+    # reply_language stays at the default so nothing downstream has to
+    # handle an arbitrary language name.
+    reply_language: str = "English"
+    language_supported: bool = True
 
 
 class ConversationState(Base):

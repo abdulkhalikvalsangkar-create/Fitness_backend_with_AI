@@ -233,7 +233,10 @@ def main() -> int:
     try:
         settings.worker_log_file.parent.mkdir(parents=True, exist_ok=True)
         log_handlers.append(
-            RotatingFileHandler(settings.worker_log_file, maxBytes=5_000_000, backupCount=3)
+            # encoding="utf-8": see apps/api/main.py's identical handler for why.
+            RotatingFileHandler(
+                settings.worker_log_file, maxBytes=5_000_000, backupCount=3, encoding="utf-8"
+            )
         )
     except OSError:
         pass

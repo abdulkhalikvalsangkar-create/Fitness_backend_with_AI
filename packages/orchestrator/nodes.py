@@ -74,6 +74,100 @@ def guard_in(state: ConversationState, session: Session) -> ConversationState:
     return state
 
 
+def detect_language(state: ConversationState, session: Session) -> ConversationState:
+    """First layer (runs before routing): decide which language the reply
+    should be in.
+
+    The model names a language; that name is never trusted directly — it is
+    checked against packages.chains.language.SUPPORTED_LANGUAGES right here,
+    the one deterministic gate, before state.flags.reply_language is set to
+    it. An unsupported language leaves reply_language at the safe default
+    and flags language_supported=False, which the pipeline uses to
+    short-circuit to a fixed decline before context_build/route ever run.
+    """
+    from packages.chains.language import DEFAULT_LANGUAGE, LanguageDetector
+    from packages.chains.providers import is_configured
+
+    text = state.input.text or ""
+    if not is_configured():
+        logger.info(
+            "turn %s language detection: skipped (no model configured); reply_language=%s",
+            state.request.turn_id,
+            DEFAULT_LANGUAGE,
+        )
+        state.flags.reply_language = DEFAULT_LANGUAGE
+        state.flags.language_supported = True
+        return state
+
+    if not text.strip():
+        logger.info(
+            "turn %s language detection: skipped (empty message); reply_language=%s",
+            state.request.turn_id,
+            DEFAULT_LANGUAGE,
+        )
+        state.flags.reply_language = DEFAULT_LANGUAGE
+        state.flags.language_supported = True
+        return state
+
+    recent_context = None
+    if len(text.strip()) <= 12:
+        # A bare "yes"/"ok"/"ha" carries no language signal of its own;
+        # let the detector see what language the conversation has been in
+        # rather than guessing blind.
+        conversation = ConversationRepository(session)
+        history = conversation.recent_turns(
+            state.request.session_id, state.request.user_id, limit=4
+        )
+        if history:
+            recent_context = "\n".join(
+                f"{t['role']}: {t['content']}" for t in history if t.get("content")
+            )
+        logger.info(
+            "turn %s language detection: short message (%d chars), recent context %s",
+            state.request.turn_id,
+            len(text.strip()),
+            "attached" if recent_context else "unavailable",
+        )
+
+    detector = LanguageDetector()
+    language, is_supported, rationale = detector.detect(text, recent_context=recent_context)
+    for completion in detector.costs:
+        state.telemetry.token_costs.append(completion.to_cost("language_detect"))
+
+    # Step 1 (model output) and step 2 (the deterministic allowlist check
+    # against SUPPORTED_LANGUAGES) are both visible here, on one line per
+    # turn — same spirit as route()'s own logging below.
+    logger.info(
+        "turn %s language detection: model said %r (supported=%s) -- %s; input=%r",
+        state.request.turn_id,
+        language,
+        is_supported,
+        rationale[:160] if rationale else "",
+        text[:120],
+    )
+
+    state.flags.language_supported = is_supported
+    state.flags.reply_language = language if is_supported else DEFAULT_LANGUAGE
+
+    if not is_supported:
+        logger.info(
+            "turn %s language detection: %r unsupported, declining with supported-languages list",
+            state.request.turn_id,
+            language,
+        )
+
+    return state
+
+
+def unsupported_language_response(state: ConversationState, session: Session) -> ConversationState:
+    """Deterministic decline for a detected language outside the supported
+    set — never a model call, same reasoning as off_topic_response."""
+    from packages.chains.language import SUPPORTED_LANGUAGES
+
+    state.draft.answer_blocks = [templates.unsupported_language_block(SUPPORTED_LANGUAGES)]
+    return state
+
+
 def context_build(state: ConversationState, session: Session) -> ConversationState:
     """Assemble `UserContext` from consent-filtered, precomputed aggregates.
 
@@ -306,7 +400,7 @@ def cache_probe(state: ConversationState, session: Session) -> tuple[Conversatio
         key,
         embedding=embedding,
         route_label=str(state.route.label.value),
-        locale=state.request.locale,
+        locale=_cache_locale_for(state),
         safety_class=_safety_class_for(state),
     )
     state.telemetry.cache_status = lookup.tier
@@ -325,6 +419,16 @@ def _is_scan_turn(state: ConversationState) -> bool:
     if state.route is None or state.route.label not in (RouteLabel.PRODUCT, RouteLabel.RESTAURANT):
         return False
     return bool(state.input.attachments or state.input.scan_type)
+
+
+def _cache_locale_for(state: ConversationState) -> str:
+    """Request locale plus the detected reply language, so a cached answer in
+    one reply language is never served — by exact key or L3 semantic match —
+    for a request answered in a different one. The embedding model may place
+    a French and an English phrasing of the same question close together,
+    which would otherwise let a Japanese-reply answer surface for a request
+    that must come back in French."""
+    return f"{state.request.locale}:{state.flags.reply_language}"
 
 
 def _cache_key_for(state: ConversationState):
@@ -356,7 +460,7 @@ def _cache_key_for(state: ConversationState):
         label,
         scope=scope,
         fingerprint=context_fingerprint(state.context, sections_used),
-        locale=state.request.locale,
+        locale=_cache_locale_for(state),
         prompt_version=settings.prompt_version,
         model_id=settings.models.large_model,
         kb_version=settings.kb_version,
@@ -405,7 +509,7 @@ def template_reply(state: ConversationState, session: Session) -> ConversationSt
     first_name = name.split()[0] if name else None
 
     if is_configured():
-        result = casual_reply(first_name, state.input.text)
+        result = casual_reply(first_name, state.input.text, reply_language=state.flags.reply_language)
         for completion in result.completions:
             state.telemetry.token_costs.append(completion.to_cost("casual_reply"))
         if result.ok:
@@ -479,7 +583,9 @@ def personal_agent(state: ConversationState, session: Session) -> ConversationSt
         # round, not the full agent loop. See answer_about_document's own
         # docstring for why it isn't the full loop by default.
         toolset = HealthToolset(session, state.request.user_id, state.request.session_id)
-        result = answer_about_document(state.input.text, context, toolset=toolset)
+        result = answer_about_document(
+            state.input.text, context, toolset=toolset, reply_language=state.flags.reply_language
+        )
         for completion in result.completions:
             state.telemetry.token_costs.append(completion.to_cost("document_answer"))
         if result.ok:
@@ -551,6 +657,7 @@ def personal_agent(state: ConversationState, session: Session) -> ConversationSt
         context=context,
         history=[{"role": t["role"], "content": t["content"] or ""} for t in history],
         memory_summary=memory_summary,
+        reply_language=state.flags.reply_language,
     )
 
     for completion in result.completions:
@@ -1038,7 +1145,7 @@ def persist(state: ConversationState, session: Session) -> ConversationState:
                         state.payload,
                         category=str(category.value) if category else None,
                         route_label=str(state.route.label.value),
-                        locale=state.request.locale,
+                        locale=_cache_locale_for(state),
                         embedding=embedding,
                         model_id=settings.models.large_model,
                         has_safety_flags=bool(state.flags.safety_flags),

@@ -121,6 +121,20 @@ class AgentResult:
         return [f"{name}: {json.dumps(value, default=str)}" for name, value in self.data_fetched.items()]
 
 
+def _language_instruction(reply_language: str) -> str:
+    """Appended to a system prompt only when the reply shouldn't be English —
+    the default case stays untouched, so every existing English-only prompt,
+    test and behaviour is unaffected."""
+    if not reply_language or reply_language == "English":
+        return ""
+    return (
+        f"\n\nReply in {reply_language}, throughout your whole reply, not just "
+        "part of it — including when you've just offered to save something or "
+        "confirmed a save. Tool names, arguments, and any data you fetch stay "
+        "as they are; only your own written words change language."
+    )
+
+
 def render_context_summary(context: Optional[UserContext], max_chars: int = 1500) -> str:
     """A summary, not the dataset (arch.md 6.2)."""
     if context is None:
@@ -202,7 +216,9 @@ CASUAL_SYSTEM = (
 )
 
 
-def casual_reply(first_name: Optional[str], message: str) -> AgentResult:
+def casual_reply(
+    first_name: Optional[str], message: str, reply_language: str = "English"
+) -> AgentResult:
     """A short, varied reply for pure small talk. Deliberately one call, no
     tools, no conversation history (nothing in a bare greeting depends on
     it), and the cheap model class — this path exists specifically so a
@@ -214,6 +230,7 @@ def casual_reply(first_name: Optional[str], message: str) -> AgentResult:
     system = CASUAL_SYSTEM
     if first_name:
         system += f"\n\nThe user's first name, if you want to use it: {first_name}."
+    system += _language_instruction(reply_language)
     messages = [
         {"role": "system", "content": system},
         {"role": "user", "content": message},
@@ -308,6 +325,7 @@ def answer_about_document(
     question: str,
     context: Optional[UserContext] = None,
     toolset: Optional[HealthToolset] = None,
+    reply_language: str = "English",
 ) -> AgentResult:
     """One model call for a question about an uploaded document, plus — only
     when the model actually asks for one — a single bounded round of the two
@@ -327,6 +345,7 @@ def answer_about_document(
         + f"\n\nToday's date is {today}."
         + "\n\n"
         + render_context_summary(context)
+        + _language_instruction(reply_language)
     )
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": system},
@@ -394,12 +413,14 @@ class PersonalAgent:
         context: Optional[UserContext] = None,
         history: Optional[list[dict[str, str]]] = None,
         memory_summary: Optional[str] = None,
+        reply_language: str = "English",
     ) -> AgentResult:
         result = AgentResult()
 
         system = SYSTEM + f"\n\nToday's date is {date.today().isoformat()}." + "\n\n" + render_context_summary(context)
         if memory_summary:
             system += f"\n\nWHAT YOU REMEMBER — {memory_summary[:600]}"
+        system += _language_instruction(reply_language)
 
         messages: list[dict[str, Any]] = [{"role": "system", "content": system}]
         for turn in (history or [])[-6:]:

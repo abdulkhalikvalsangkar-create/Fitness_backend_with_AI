@@ -29,7 +29,12 @@ _log_handlers: list[logging.Handler] = [logging.StreamHandler()]
 try:
     settings.log_file.parent.mkdir(parents=True, exist_ok=True)
     _log_handlers.append(
-        RotatingFileHandler(settings.log_file, maxBytes=5_000_000, backupCount=3)
+        # encoding="utf-8" matters now that logged text can be Hindi,
+        # Japanese or anything non-ASCII (language detection, multi-language
+        # chat): without it this picks up the OS default, which on Windows
+        # is cp1252 and raises UnicodeEncodeError the first time a non-Latin
+        # message is logged, silently dropping that log line.
+        RotatingFileHandler(settings.log_file, maxBytes=5_000_000, backupCount=3, encoding="utf-8")
     )
 except OSError:
     # Read-only filesystem or permission issue: stderr (captured by Passenger
