@@ -72,7 +72,7 @@ All users for one finished week:
 SELECT * FROM bioage_weekly_input WHERE week_start = '2026-12-07';
 ```
 
-API (authenticated as that user; `weeks` 1 to 52, default 8; also refreshes the
+API (authenticated as that user; `weeks` 1 to 52, default 8, but only the kept weeks exist; also refreshes the
 running week first):
 
 ```json
@@ -95,13 +95,26 @@ running week first):
 from the 7 days ending today, calculated the same way as these rows, and lists
 what it filled in `filled_from_account`.
 
-## When rows are written
+## When rows are written, updated and deleted
 
-- After every `sync`, `health.sync` and `sleep.sync`, the background aggregate job
-  recalculates this week and last week.
-- Existing data: run `python scripts/backfill_bioage_weekly.py --weeks 12`
-  (all users; `--user <id>` for one). Safe to repeat.
+- **Kept:** the last **4 weeks** per user (the running week plus the 3 before it;
+  `WEEKS_KEPT` in `packages/biological_age/weekly_inputs.py`). A week older than
+  that is **deleted**.
+- **Updated:** after every `sync`, `health.sync` and `sleep.sync` the background
+  job recalculates this week and last week, and deletes the weeks that aged out.
+- **Every week:** a cron job runs `scripts/weekly_bioage_refresh.py` early on
+  Monday. It recalculates this week and last week for **all users** (also those who
+  did not sync), so last week is closed off at its final values, and prunes old rows.
+  cPanel cron, Monday 00:30:
+  `30 0 * * 1 cd /home/movenetics/public_html/fitness.moveneticsdigital.com && /home/movenetics/virtualenv/public_html/fitness.moveneticsdigital.com/3.12/bin/python scripts/weekly_bioage_refresh.py`
+- **No data, no row:** a week in which nothing was measured (no sleep, HRV,
+  resting heart rate, workout calories, recovery or strain) has no row.
+- **Existing data:** `python scripts/backfill_bioage_weekly.py` fills the kept weeks
+  for all users (`--weeks N`, `--user <id>`). Safe to repeat.
 - Deleting an account deletes its rows.
+
+Read the table as "the latest 4 weeks"; for the model, `week_start` of the newest
+row is the current input. Copy rows elsewhere if older history is needed.
 
 ## What the backend cannot fill yet
 

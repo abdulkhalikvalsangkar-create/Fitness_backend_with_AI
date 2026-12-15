@@ -27,6 +27,10 @@ from packages.storage.repositories.health import HealthRepository
 logger = logging.getLogger(__name__)
 
 TABLE = "bioage_weekly_input"
+# Weeks kept per user, the running week included. Older rows are deleted every
+# time a user's weeks are refreshed and by the weekly job.
+WEEKS_KEPT = 4
+MEASURED = ("hrv", "resting_heart_rate", "calories_burned", "recovery_score", "day_strain", "sleep_hours")
 FITNESS_LEVELS = ("Beginner", "Intermediate", "Advanced", "Elite")
 
 # Workout names -> the model's activity_type categories, first match wins.
@@ -164,6 +168,11 @@ def refresh_week(session: Session, user_id: str, day: date, today: Optional[date
     if end < monday:  # a week that has not started
         end = monday
     result = compute_window(session, user_id, monday, end)
+    if all(result["values"][name] is None for name in MEASURED):
+        # Nothing measured this week: no row, and none left over from before.
+        session.execute(text(f"DELETE FROM {TABLE} WHERE user_id = :uid AND week_start = :ws"), {"uid": user_id, "ws": monday})
+        return {"week_start": monday.isoformat(), "week_end": end.isoformat(), **result["values"],
+                "days_in_window": (end - monday).days + 1, "days_with_data": result["days_with_data"]}
     row = {
         "uid": user_id,
         "ws": monday,
@@ -193,11 +202,24 @@ def refresh_week(session: Session, user_id: str, day: date, today: Optional[date
             "days_in_window": row["n"], "days_with_data": result["days_with_data"]}
 
 
+def prune(session: Session, user_id: Optional[str] = None, today: Optional[date] = None, keep: int = WEEKS_KEPT) -> int:
+    """Delete rows older than the last `keep` weeks (one user, or all). Returns the count."""
+    monday, _ = week_bounds(today or date.today())
+    cutoff = monday - timedelta(weeks=keep - 1)
+    clause = "AND user_id = :uid" if user_id else ""
+    params: dict[str, Any] = {"cutoff": cutoff}
+    if user_id:
+        params["uid"] = user_id
+    return session.execute(text(f"DELETE FROM {TABLE} WHERE week_start < :cutoff {clause}"), params).rowcount
+
+
 def refresh_recent_weeks(session: Session, user_id: str, today: Optional[date] = None) -> None:
-    """This week and last week: new data can still land in last week."""
+    """This week and last week (new data can still land in last week), then
+    drop the weeks that have aged out."""
     today = today or date.today()
     for day in (today - timedelta(days=7), today):
-        refresh_week(session, user_id, day)
+        refresh_week(session, user_id, day, today=today)
+    prune(session, user_id, today)
 
 
 def load_weeks(session: Session, user_id: str, weeks: int) -> list[dict[str, Any]]:

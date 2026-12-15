@@ -124,3 +124,34 @@ class FitnessLevelTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RetentionTests(unittest.TestCase):
+    def test_old_weeks_are_deleted_and_empty_weeks_not_stored(self):
+        engine = database()
+        today = SUNDAY
+        with engine.begin() as c:
+            for weeks_ago in range(8):
+                start = MONDAY - timedelta(weeks=weeks_ago)
+                c.execute(
+                    text("INSERT INTO bioage_weekly_input (user_id, week_start, week_end, days_in_window) VALUES ('u1', :s, :e, 7)"),
+                    {"s": start, "e": start + timedelta(days=6)},
+                )
+        with Session(engine) as s:
+            self.assertEqual(w.prune(s, "u1", today), 4)
+            kept = [r[0] for r in s.execute(text("SELECT week_start FROM bioage_weekly_input ORDER BY week_start")).all()]
+            self.assertEqual(len(kept), 4)
+            self.assertEqual(str(kept[0]), "2026-11-16")
+            # a user with no measurements gets no row for the running week
+            w.refresh_week(s, "u2", MONDAY, today=today)
+            self.assertEqual(s.execute(text("SELECT COUNT(*) FROM bioage_weekly_input WHERE user_id = 'u2'")).scalar(), 0)
+
+    def test_refresh_recent_weeks_prunes(self):
+        engine = database()
+        with engine.begin() as c:
+            c.execute(text("INSERT INTO bioage_weekly_input (user_id, week_start, week_end, days_in_window) VALUES ('u1', '2026-09-07', '2026-09-13', 7)"))
+            metric(c, "sleep_hours", MONDAY, 7)
+        with Session(engine) as s:
+            w.refresh_recent_weeks(s, "u1", today=SUNDAY)
+            weeks = [str(r[0]) for r in s.execute(text("SELECT week_start FROM bioage_weekly_input")).all()]
+        self.assertEqual(weeks, ["2026-12-07"])
