@@ -150,6 +150,14 @@ def rebuild_user_aggregates(ctx: JobContext) -> dict[str, Any]:
     )
     written.append("activity")
 
+    try:
+        from packages.biological_age.weekly_inputs import refresh_recent_weeks
+
+        refresh_recent_weeks(ctx.session, user_id)
+        written.append("bioage_weekly")
+    except Exception:  # never let this sink the other aggregates
+        logger.warning("weekly biological-age inputs not refreshed for %s", user_id, exc_info=True)
+
     medical = repo.latest_medical()
     repo.put_aggregate(
         "medical",

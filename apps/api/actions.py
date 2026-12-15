@@ -509,6 +509,8 @@ def handle_sync(body: dict, principal: Principal, session: Session) -> dict[str,
 
     profile = body.get("profile")
     if isinstance(profile, dict):
+        if profile.get("fitness_level") is not None:
+            profile = {**profile, "fitness_level": str(profile["fitness_level"]).strip().title()}
         users.upsert_profile(user_id, **profile)
         written["profile"] = 1
         if profile.get("weight_kg") is not None:
@@ -612,6 +614,19 @@ def handle_dashboard(body: dict, principal: Principal, session: Session) -> dict
 
 
 MAX_HISTORY_DAYS = 90
+MAX_INPUT_WEEKS = 52
+
+
+@action("biological_age.inputs")
+def handle_biological_age_inputs(body: dict, principal: Principal, session: Session) -> dict[str, Any]:
+    """The 12 biological-age inputs as weekly averages (docs/biological_age_weekly_inputs.md)."""
+    from packages.biological_age.weekly_inputs import load_weeks, refresh_recent_weeks
+
+    weeks = body.get("weeks", 8)
+    if isinstance(weeks, bool) or not isinstance(weeks, int) or not 1 <= weeks <= MAX_INPUT_WEEKS:
+        raise HTTPException(status_code=400, detail=f"weeks must be a whole number from 1 to {MAX_INPUT_WEEKS}")
+    refresh_recent_weeks(session, principal.user_id)  # the running week is always current
+    return {"action": "biological_age.inputs", "weeks": load_weeks(session, principal.user_id, weeks)}
 
 
 @action("dashboard.history")

@@ -42,6 +42,8 @@ NUTRITION_LIMITS: dict[str, tuple[float, float]] = {
     "water_ml": (0, 15_000),
 }
 
+FITNESS_LEVELS = ("beginner", "intermediate", "advanced", "elite")
+
 _POUNDS = {"lb", "lbs", "pound", "pounds"}
 _KG_PER_POUND = 0.45359237
 
@@ -65,6 +67,9 @@ def profile_problem(profile: Mapping[str, Any]) -> Optional[str]:
             return f"profile.{key} must be a number or null"
         if not low <= value <= high:
             return _out_of_range(f"profile.{key}", value, low, high, value)
+    level = profile.get("fitness_level")
+    if level is not None and str(level).strip().lower() not in FITNESS_LEVELS:
+        return "profile.fitness_level must be one of Beginner, Intermediate, Advanced, Elite (or null)"
     return None
 
 

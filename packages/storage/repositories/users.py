@@ -182,7 +182,10 @@ class UserRepository:
         )
 
     PROFILE_FIELDS = frozenset(
-        {"display_name", "date_of_birth", "age_band", "sex", "height_cm", "weight_kg", "pregnancy_status"}
+        {
+            "display_name", "date_of_birth", "age_band", "sex", "height_cm", "weight_kg",
+            "pregnancy_status", "fitness_level",
+        }
     )
     PROFILE_JSON_FIELDS = frozenset({"goals", "preferences"})
 

@@ -927,6 +927,9 @@ Use this for the 30-day chart instead of 30 `dashboard` calls.
 - A sleep session with no stage records returns `time_asleep_mins`, `bed_time` and `wake_time`; `stages`,
   `sleep_efficiency` and `time_in_bed_mins` stay `null` by design (they cannot be measured). Show `--`.
 
+`sync` `profile` also accepts `fitness_level` (`Beginner`, `Intermediate`, `Advanced`, `Elite`, or `null`); anything else is a 400.
+It is one of the 12 biological-age inputs, which the backend now keeps as weekly averages (`docs/biological_age_weekly_inputs.md`).
+
 ### 4.5 `biological_age_calculator` — ⚠️ biological age, read the caveat
 
 A single "missing-aware" Linear Regression model: it accepts any subset of

@@ -85,6 +85,10 @@ MEDICAL_NUMBER_FIELDS = MEDICAL_NUMBER_FIELDS + PHENOAGE_BIOMARKER_FIELDS
 MEDICAL_FIELDS = MEDICAL_NUMBER_FIELDS + MEDICAL_JSON_FIELDS
 
 
+def _as_date(value: Any) -> date:
+    return value if isinstance(value, date) else date.fromisoformat(str(value)[:10])
+
+
 def _best_by(rows: Any, key: Any) -> list[Any]:
     """One row per key. When two sources report the same thing the preferred
     source wins (device over manual over chat); on a tie the later row does."""
@@ -226,7 +230,7 @@ class HealthRepository:
             {"uid": self.user_id, "since": since, "through": through},
         ).mappings().all()
         return {
-            row["activity_day"]: {
+            _as_date(row["activity_day"]): {
                 "active_minutes": float(row["active_minutes"]) if row["active_minutes"] is not None else None,
                 "calories": float(row["calories"]) if row["calories"] is not None else None,
             }
@@ -281,35 +285,48 @@ class HealthRepository:
         rows = sorted(_best_by(rows, lambda r: r["measured_on"]), key=lambda r: r["measured_on"])
         return [float(r["value"]) for r in rows]
 
-    def stored_features(self, on: date) -> dict[str, Any]:
-        """Biological-age inputs the account already holds (week averages and
-        today's scores). Anything it does not hold is simply absent."""
-        from packages.health.scores import build_dashboard
-
-        features: dict[str, Any] = {}
-        for metric, name in (("sleep_hours", "sleep_hours"), ("rhr", "resting_heart_rate"), ("hrv", "hrv")):
-            stat = self.metric_summary(metric, 7)
-            if stat is not None and stat.mean is not None:
-                features[name] = round(stat.mean, 2)
-        dashboard = build_dashboard(
-            on=on,
-            metric_points=self.dashboard_metric_points(on),
-            activity_days=self.dashboard_activity_days(on),
-        )
-        for score, name in (("recovery", "recovery_score"), ("strain", "day_strain")):
-            value = dashboard[score]["value"]
-            if value is not None:
-                features[name] = value
-        activity = self.session.execute(
+    def daily_metric_map(self, metric: str, start: date, end: date) -> dict[date, float]:
+        """{day: value} for start..end, one value per day (the preferred source's)."""
+        rows = self.session.execute(
             text(
-                "SELECT activity_type FROM activity_session WHERE user_id = :uid "
-                "AND started_at >= :since ORDER BY started_at DESC LIMIT 1"
+                "SELECT measured_on, value, source FROM health_metric WHERE user_id = :uid "
+                "AND metric = :m AND measured_on BETWEEN :s AND :e AND value IS NOT NULL "
+                "ORDER BY measured_on, ingested_at"
             ),
-            {"uid": self.user_id, "since": on - timedelta(days=7)},
+            {"uid": self.user_id, "m": metric, "s": start, "e": end},
+        ).mappings().all()
+        return {
+            _as_date(r["measured_on"]): float(r["value"])
+            for r in _best_by(rows, lambda r: r["measured_on"])
+        }
+
+    def latest_metric_value(self, metric: str, through: date) -> Optional[float]:
+        """The most recent value on or before `through`."""
+        day = self.session.execute(
+            text(
+                "SELECT MAX(measured_on) FROM health_metric WHERE user_id = :uid "
+                "AND metric = :m AND measured_on <= :d AND value IS NOT NULL"
+            ),
+            {"uid": self.user_id, "m": metric, "d": through},
         ).scalar()
-        if activity:
-            features["activity_type"] = str(activity)
-        return features
+        if day is None:
+            return None
+        day = _as_date(day)
+        return next(iter(self.daily_metric_map(metric, day, day).values()), None)
+
+    def stored_features(self, on: date) -> dict[str, Any]:
+        """Biological-age inputs the account already holds: the averages per
+        day over the 7 days ending `on`, on the same scale as the weekly table
+        (packages/biological_age/weekly_inputs.py). Anything the account does
+        not hold is simply absent."""
+        from packages.biological_age.weekly_inputs import compute_window
+
+        values = compute_window(self.session, self.user_id, on - timedelta(days=6), on)["values"]
+        keep = (
+            "hrv", "resting_heart_rate", "calories_burned", "activity_type", "fitness_level",
+            "recovery_score", "day_strain", "sleep_hours", "height_cm", "weight_kg",
+        )
+        return {k: values[k] for k in keep if values.get(k) is not None}
 
     def nutrition_day(self, on: date) -> list[MetricPoint]:
         row = self.session.execute(

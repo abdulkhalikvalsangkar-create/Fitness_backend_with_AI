@@ -33,6 +33,7 @@ _USER_TABLES: list[tuple[str, str]] = [
     ("habit_logs", "habit_logs"),
     ("sleep_sessions", "sleep_session"),
     ("health_samples", "health_sample"),
+    ("bioage_weekly", "bioage_weekly_input"),
     ("memories", "user_memory"),
     ("medical", "medical_report"),
     ("activities", "activity_session"),
