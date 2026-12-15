@@ -159,6 +159,37 @@ Read this section first — it's the reason this file exists.
     a value in chat). If product wants a manual lab-values entry screen
     instead of relying on chat for that part, that's still new, unbuilt
     work — flag it rather than assuming one exists. Full detail in §4.5.1.
+18. **(2026-12-15) `biological_age_calculator`'s request shape has changed —
+    read this one before building against it.** The app no longer needs to
+    send `chronological_age` or `features` at all for the normal case: every
+    one of the model's 12 inputs (including age, computed from date of
+    birth) is now read directly from the backend's own weekly-averages table
+    (`bioage_weekly_input` — the same data `biological_age.inputs` already
+    returns), refreshed first so a just-synced value is never stale. A plain
+    `{"action": "biological_age_calculator"}` is now a complete, valid
+    request for a user with a reasonably complete profile and some synced
+    data. `features`/`chronological_age`/`gender` in the body still work
+    exactly as before, as explicit overrides on top of the stored values —
+    nothing breaks if you keep sending them — but they are no longer
+    required, and the old "provide either attachments or features" 400 for
+    sending neither is gone (sending neither is now the expected call).
+    Three things that come with this:
+    - **Six of the 12 are now mandatory**, not just missing-aware-degraded:
+      `age`, `gender`, `height_cm`, `weight_kg`, `recovery_score`,
+      `day_strain`. If any is unavailable (from the database or an
+      override), the call now refuses outright with a 422 instead of
+      predicting from a sparser set — see the new `missing_required` field
+      below.
+    - **The biomarkers layer now says explicitly whether it ran**, via a new
+      `biomarkers_status` field — previously it just silently vanished from
+      `adjustments[]` with no explanation when the user had fewer than 5 of
+      the 9 biomarkers on file.
+    - **The result is now also saved server-side**, against the week it was
+      computed from (`bioage_weekly_input.calculated_bio_age`) — useful if
+      you ever want "my biological age over the last 4 weeks" without
+      re-running the calculation.
+    Full detail, exact messages, and both biomarkers_status shapes in §4.5
+    and §4.5.2.
 
 ---
 
@@ -196,7 +227,7 @@ correlate a bug report with a server-side trace.
 | 403 | admin action called by a non-admin principal |
 | 404 | job/attachment/FAQ not found |
 | 413 | body or file over the size limit |
-| 422 | biological_age_calculator only — data loaded but couldn't produce a result |
+| 422 | biological_age_calculator only — data loaded but couldn't produce a result (includes the new "required parameters missing" case, §4.5) |
 | 429 | rate limited (`Retry-After` header present) |
 | 503 | biological_age_calculator only — module/dependency unavailable on the server |
 | 504 | `scan` only — worker didn't finish in time; retry `job_status` with the returned job ids |
@@ -915,8 +946,11 @@ Request: `{"action":"dashboard.history","days":30,"date":"2026-12-09"}` (`days` 
 Response: `{"action":"dashboard.history","from":"...","to":"...","history":[{"date":"2026-11-10","recovery":{"value":72,"source":"calculated"},"strain":{...},"sleep":{...}}]}` oldest first.
 Use this for the 30-day chart instead of 30 `dashboard` calls.
 
-`biological_age_calculator`: anything you leave out of `features` is filled from the account
-(7-day sleep/RHR/HRV averages, recovery, strain, weight, height, sex); the response lists them in `filled_from_account`.
+`biological_age_calculator`: as of 2026-12-15, you no longer need to send `features` or
+`chronological_age` at all — every one of the 12 inputs is read from the backend's own weekly-averages
+table (`bioage_weekly_input`) by default. Anything you *do* send in `features`/`chronological_age`/`gender`
+overrides just that name; the response lists which names came from storage in `filled_from_account`. Full
+detail, including the six parameters that are now mandatory, in §4.5.
 `sleep.sync` now stores under source `health_connect`, so there is one `sleep_hours` per day.
 
 **Strain timing and sleep without stages**
@@ -932,11 +966,25 @@ It is one of the 12 biological-age inputs, which the backend now keeps as weekly
 
 ### 4.5 `biological_age_calculator` — ⚠️ biological age, read the caveat
 
-A single "missing-aware" Linear Regression model: it accepts any subset of
-12 recognised parameters and degrades gracefully as fewer are supplied,
-rather than requiring a fixed set. Two ways to call it:
+A single "missing-aware" Linear Regression model over 12 recognised
+parameters. **As of 2026-12-15, the normal call needs no body at all** —
+every one of the 12 (including age, from date of birth) is read from the
+backend's own weekly-averages table (`bioage_weekly_input`, refreshed
+first so a just-synced value is never stale; the same data
+`biological_age.inputs` — §4.5.2 — returns on its own). Three ways to call
+it, in practice:
 
-**A — `features` dict, no file, JSON:**
+**A — the normal call, nothing sent:**
+
+```jsonc
+{ "action": "biological_age_calculator" }
+```
+
+**B — `features`/`chronological_age`/`gender` as overrides.** Anything you
+send here wins over the stored value for that specific name only; anything
+you don't send still comes from storage. Useful for a "what if" screen, or
+while you're not yet confident the stored data is right for a given user —
+not required for ordinary use:
 
 ```jsonc
 {
@@ -947,11 +995,13 @@ rather than requiring a fixed set. Two ways to call it:
 }
 ```
 
-**B — a file** (multipart, or JSON with a stored `attachment_id`): a CSV or
+**C — a file** (multipart, or JSON with a stored `attachment_id`): a CSV or
 JSON of daily metrics. One row's worth of the 12 recognised columns is
 used — if the file has several rows, numeric columns are averaged and
 categorical columns take the first non-null value. This predicts from one
-snapshot; it does not aggregate a multi-day timeseries.
+snapshot, not the stored weekly data, and **`chronological_age` is still
+required** for this path specifically (a CSV has no date of birth to read
+age from):
 
 ```js
 const fd = new FormData();
@@ -963,33 +1013,44 @@ fd.append("file", csvBlob, "daily_metrics.csv");
 
 | field | required | value |
 |---|---|---|
-| `chronological_age` | ✅ | number, 1–120 |
-| `gender` | no | an actual model input (one-hot encoded) — send it when you have it |
+| `chronological_age` | only with `attachments` (a file) | number, 1–120; otherwise defaults to the stored week's age |
+| `gender` | no | an actual model input (one-hot encoded); defaults to the stored profile sex |
 | `return_features` | no | boolean, default `false` — file path only |
-| `features` | one of `features`/`attachments` required | object of biometric values — see the parameter table below |
-| `attachments` (or a stored `attachment_id`) | one of `features`/`attachments` required | one CSV/JSON file of daily metrics |
+| `features` | no | object of biometric values, as an override — see the parameter table below |
+| `attachments` (or a stored `attachment_id`) | no | one CSV/JSON file of daily metrics, instead of the stored weekly data |
 
 **Recognised `features` keys** (anything else is ignored, reported back in
 `additional_input_detected`, not rejected):
 
-| key | type / range | aliases also accepted |
-|---|---|---|
-| `height_cm` | numeric, 30–250 | `height` |
-| `weight_kg` | numeric, 1–500 | `weight` |
-| `hrv` | numeric, 0–1000 (ms) | — |
-| `resting_heart_rate` | numeric, 20–250 (bpm) | `resting_hr`, `rhr` |
-| `calories_burned` | numeric, 0–100000 (daily expenditure) | `calories` |
-| `recovery_score` | numeric, 0–100 | — |
-| `day_strain` | numeric, 0–100 | `strain` |
-| `sleep_hours` | numeric, 0–24 | `sleep`, `sleep_mean` |
-| `activity_type` | free string, e.g. `"Running"`, `"Yoga"`, `"Rest Day"` | — |
-| `fitness_level` | free string, e.g. `"Beginner"`, `"Advanced"` | — |
-| `gender` | free string, e.g. `"male"`/`"female"` | — |
-| `age` | filled in automatically from `chronological_age` — don't send it separately | — |
+| key | type / range | aliases also accepted | mandatory? |
+|---|---|---|---|
+| `age` | filled in automatically from `chronological_age` — don't send it separately | — | ✅ |
+| `gender` | free string, e.g. `"male"`/`"female"` | — | ✅ |
+| `height_cm` | numeric, 30–250 | `height` | ✅ |
+| `weight_kg` | numeric, 1–500 | `weight` | ✅ |
+| `recovery_score` | numeric, 0–100 | — | ✅ |
+| `day_strain` | numeric, 0–100 | `strain` | ✅ |
+| `hrv` | numeric, 0–1000 (ms) | — | optional |
+| `resting_heart_rate` | numeric, 20–250 (bpm) | `resting_hr`, `rhr` | optional |
+| `calories_burned` | numeric, 0–100000 (daily expenditure) | `calories` | optional |
+| `sleep_hours` | numeric, 0–24 | `sleep`, `sleep_mean` | optional |
+| `activity_type` | free string, e.g. `"Running"`, `"Yoga"`, `"Rest Day"` | — | optional |
+| `fitness_level` | free string, e.g. `"Beginner"`, `"Advanced"` | — | optional |
 
-A recognised key with an out-of-range or wrong-type value is a 400. At
-least one key besides `age` must end up usable, or the call returns
-`can_predict: false` (a 422) — see the status table below.
+A recognised key with an out-of-range or wrong-type value is a 400.
+
+**⚠️ Six of the 12 — marked ✅ above — are now mandatory: `age`, `gender`,
+`height_cm`, `weight_kg`, `recovery_score`, `day_strain`.** These are
+checked after overrides are merged with the stored values, so an override
+can supply one the database doesn't have. If any of the six is still
+missing, the call refuses outright (422) rather than predicting from a
+sparser set — it does **not** fall back to the old "at least one
+non-age parameter" behaviour. The other 6 are unchanged: missing-aware,
+degrade `data_quality_percent` but never block a prediction. **In practice
+this should rarely trip** for a user with a date of birth, profile sex,
+height/weight on file, and any recovery/strain data synced for the current
+week — all six are exactly what the weekly table already fills in for a
+normally-onboarded, syncing user.
 
 Max **8 MB**, **1 file** (extras ignored, first used) for the file path.
 
@@ -1005,16 +1066,20 @@ Max **8 MB**, **1 file** (extras ignored, first used) for the file path.
   "model_type": "Scikit-Learn Linear Regression (availability-mask features)",
   "model_description": "...",
   "data_period": "Single snapshot",
-  "features_used": { "age": 30.0, "gender": "male", "sleep_hours": 7.5, "resting_heart_rate": 60.0, "hrv": 55.0, "recovery_score": 70.0 },
+  "parameters_source": "database",
+  "filled_from_account": ["age", "day_strain", "gender", "height_cm", "recovery_score", "sleep_hours", "weight_kg"],
+  "features_used": { "age": 30.0, "gender": "male", "height_cm": 178.0, "weight_kg": 75.0, "sleep_hours": 7.5, "resting_heart_rate": 60.0, "hrv": 55.0, "recovery_score": 70.0, "day_strain": 6.0 },
   "unavailable": [
-    { "name": "height_cm", "reason": "Not supplied, or supplied but invalid/unverified." }
+    { "name": "calories_burned", "reason": "Not supplied, or supplied but invalid/unverified." }
     /* ...one entry per unsupplied key... */
   ],
   "additional_input_detected": [],
-  "data_quality_percent": 50.0,
-  "adjustments": [],
-  "explanations": ["Missing-aware linear model inference: 29.8 yrs from 6 of 12 recognised parameters (age, gender, sleep_hours, resting_heart_rate, hrv, recovery_score).", "Not supplied or excluded: height_cm, weight_kg, calories_burned, activity_type, fitness_level, day_strain."]
+  "data_quality_percent": 75.0,
+  "adjustments": [ /* see §4.5.1 — lifestyle/biomarkers, independent of this layer */ ],
+  "biomarkers_status": { /* see §4.5.2 just below — always present when can_predict is true */ },
+  "explanations": ["Missing-aware linear model inference: 29.8 yrs from 9 of 12 recognised parameters (...)."]
   // + "features": {...} only when return_features=true (file path)
+  // "parameters_source"/"filled_from_account" only present on the database-sourced path (A/B above), not the file path (C)
 }
 ```
 
@@ -1022,7 +1087,28 @@ Max **8 MB**, **1 file** (extras ignored, first used) for the file path.
 it to show how complete the input was. `prediction_method`/`model_type`
 identify what answered (currently always the one model). `explanations` is
 plain-text, safe to show directly; `unavailable` lists which of the 12 keys
-weren't usable and why.
+weren't usable and why. `parameters_source: "database"` tells you this
+call used the stored weekly data (path A/B); it's absent on the file path
+(C).
+
+**The 422 "missing required data" response** — when one or more of the six
+mandatory parameters above aren't available at all (new in this change):
+
+```jsonc
+// HTTP 422
+{
+  "success": false,
+  "error": "Minimum required data is not available to calculate biological age. Missing: gender, day_strain. These parameters must always be available: age, gender, height_cm, weight_kg, recovery_score, day_strain.",
+  "request_id": "..."
+}
+```
+
+The `error` string always names exactly which of the six are missing, by
+the same key names as the parameter table above — safe to show directly,
+or parse out the names after "Missing: " if you want a more custom UI
+(e.g. "We need your height, weight and gender to calculate this — add
+them in your profile"). There is no structured JSON body on a non-2xx
+response (see §1's envelope) — the names are only in this string.
 
 > **Read before presenting this as authoritative.** This model was trained
 > on a public dataset against a **biological-age label computed by a
@@ -1036,10 +1122,47 @@ weren't usable and why.
 
 | status | meaning |
 |---|---|
-| 400 | input validation (age out of range, neither `features` nor `attachments` given, an out-of-range feature value, missing/oversized/unreadable file) |
-| 422 | ran, but couldn't produce a prediction — nothing recognised besides age; provide at least one real measurement |
+| 400 | input validation (age out of range, an out-of-range feature value, a file path with no `chronological_age`, missing/oversized/unreadable file) |
+| 422 | couldn't produce a result — either the new "required parameters missing" case (names them in `error`, see above) or the older "nothing recognised besides age" case |
 | 503 | biological-age module unavailable on this deploy |
 | 500 | internal processing error, with a specific message and stage in `error` — not the generic `"internal error"` other actions return |
+
+**`biological_age.inputs` — read-only, the exact stored data above, without
+running the model.** Useful for a "here's what we know about you" or a
+weekly-trend screen, and for debugging why a calculation came back with
+fewer parameters than expected:
+
+```jsonc
+// request
+{ "action": "biological_age.inputs", "weeks": 4 }
+```
+
+```jsonc
+// response — weeks newest first; only the kept weeks exist (currently the
+// last 4: the running week plus the 3 before it)
+{
+  "action": "biological_age.inputs",
+  "weeks": [{
+    "week_start": "2026-12-07", "week_end": "2026-12-13", "days_in_window": 7,
+    "age": 35, "gender": "Male", "height_cm": 180.0, "weight_kg": 78.0,
+    "hrv": 46.0, "resting_heart_rate": 62.0, "calories_burned": 300.0,
+    "activity_type": "Running", "activity_type_raw": "Running",
+    "fitness_level": "Intermediate", "recovery_score": 71.4, "day_strain": 6.2,
+    "sleep_hours": 7.5, "calculated_bio_age": 29.8,
+    "days_with_data": { "hrv": 7, "resting_heart_rate": 2, "calories_burned": 2,
+                        "recovery_score": 7, "day_strain": 7, "sleep_hours": 7 }
+  }]
+}
+```
+
+`weeks` (request) is 1–52, default 8 — only the weeks actually kept exist.
+`calculated_bio_age` is new (2026-12-15): the last `biological_age_calculator`
+result computed from that week's data, written back automatically every
+time that action succeeds — `null` until a calculation has run for that
+week. `days_with_data` tells you how many of the days behind an average
+actually had data (e.g. HRV averaged over 7 days vs. just 1) — useful for
+a confidence indicator next to each value. Full column-by-column detail in
+`docs/biological_age_weekly_inputs.md`.
 
 #### 4.5.1 Lifestyle + biomarker layers (2026-12-10, lifestyle.sync added 2026-12-10) — ⚠️ read before building onboarding around this
 
@@ -1137,9 +1260,59 @@ sending/saying it in chat):*
 | ALP | U/L | IU/L |
 | WBC count | 1000 cells/µL (≡ 10^9/L) | a raw cells/µL count |
 
-Fewer than 5 of the 9 present → the biomarkers layer silently contributes
-nothing (no error, no partial entry in `adjustments[]`) — same
-missing-aware philosophy as the physiological model's own 12 inputs.
+Fewer than 5 of the 9 present → the biomarkers layer contributes nothing
+to `adjustments[]` (no partial entry) — same missing-aware philosophy as
+the physiological model's own 12 inputs. As of 2026-12-15 this is no
+longer silent: see `biomarkers_status` just below, always present
+whenever `can_predict` is `true`.
+
+#### 4.5.2 `biomarkers_status` — whether the 9-biomarker layer actually ran
+
+Whenever `can_predict` is `true`, the response now always includes a
+`biomarkers_status` field reporting on the blood-biomarkers layer above —
+previously it just silently vanished from `adjustments[]` with no
+explanation when there wasn't enough data; now it always says why, one way
+or the other.
+
+**Fewer than 5 of the 9 biomarkers on file — no values sent at all, just a
+caption:**
+
+```jsonc
+"biomarkers_status": {
+  "available_count": 3,
+  "required_minimum": 5,
+  "sufficient": false,
+  "message": "Biomarkers available (3) are fewer than the minimum of 5 required to include this layer."
+}
+```
+
+Show `message` directly, or build your own copy from `available_count`/
+`required_minimum` — e.g. "3 of 9 lab values on file; add 2 more to
+include this in your biological age." No `used` key in this case — by
+design, partial biomarker values are never sent when there aren't enough
+of them to be used.
+
+**5 or more of the 9 available — the layer ran, and reports exactly which
+ones and their values:**
+
+```jsonc
+"biomarkers_status": {
+  "available_count": 6,
+  "required_minimum": 5,
+  "sufficient": true,
+  "used": {
+    "albumin_g_per_l": 45.0, "creatinine_umol_per_l": 80.0, "glucose_mmol_per_l": 5.0,
+    "crp_mg_per_dl": 0.12, "lymphocyte_percent": 30.0, "wbc_k_per_ul": 6.2
+  }
+}
+```
+
+The same `used` values also appear inside the corresponding
+`adjustments[]` entry (`{"layer": "biomarkers", "years": ..., "phenoage": ..., "used": {...}}`)
+— `biomarkers_status.used` exists as a standalone field so you don't have
+to search `adjustments[]` for the biomarkers entry just to show which labs
+were considered. `sufficient: true`/`false` is the single field to branch
+your UI on; the rest is for building whatever copy you want around it.
 
 ---
 
@@ -2041,7 +2214,8 @@ scan (scan_type=product)     analyse product images                multipart    
 scan (scan_type=restaurant)  analyse a restaurant/place             multipart      ⛔ stub
 upload                      store a file; get OCR text + reply    multipart      ✅
 sync                        push health data                      json           ✅ (see §4.4 gaps)
-biological_age_calculator    biological age, features dict or file  multipart/json ⚠️ see §4.5
+biological_age_calculator    biological age, DB-sourced by default  multipart/json ⚠️ see §4.5
+biological_age.inputs        the stored 12 weekly inputs, read-only  json           ✅ see §4.5
 lifestyle.sync               smoking/alcohol/nutrition              json           ✅ see §4.5.1
 consent                     grant/revoke/list scopes               json           ✅
 context                     what the assistant currently knows     json           ✅

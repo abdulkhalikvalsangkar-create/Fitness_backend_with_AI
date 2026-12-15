@@ -314,19 +314,6 @@ class HealthRepository:
         day = _as_date(day)
         return next(iter(self.daily_metric_map(metric, day, day).values()), None)
 
-    def stored_features(self, on: date) -> dict[str, Any]:
-        """Biological-age inputs the account already holds: the averages per
-        day over the 7 days ending `on`, on the same scale as the weekly table
-        (packages/biological_age/weekly_inputs.py). Anything the account does
-        not hold is simply absent."""
-        from packages.biological_age.weekly_inputs import compute_window
-
-        values = compute_window(self.session, self.user_id, on - timedelta(days=6), on)["values"]
-        keep = (
-            "hrv", "resting_heart_rate", "calories_burned", "activity_type", "fitness_level",
-            "recovery_score", "day_strain", "sleep_hours", "height_cm", "weight_kg",
-        )
-        return {k: values[k] for k in keep if values.get(k) is not None}
 
     def nutrition_day(self, on: date) -> list[MetricPoint]:
         row = self.session.execute(

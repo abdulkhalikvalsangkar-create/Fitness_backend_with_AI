@@ -32,6 +32,7 @@ from packages.biological_age.parameter_validator import (
     ALIASES,
     CATEGORICAL_FEATURES,
     FEATURES,
+    REQUIRED_FEATURES,
     ParameterValidator,
 )
 
@@ -124,19 +125,57 @@ def _extract_features_from_dataframe(df: pd.DataFrame) -> Dict[str, Any]:
     return extracted
 
 
+def _missing_required_result(
+    cleaned: Dict[str, Any], chronological_age: Optional[float], missing: list
+) -> Dict[str, Any]:
+    """can_predict: False, naming exactly which of REQUIRED_FEATURES are
+    absent. The action handler turns this into a 422 whose detail is
+    `explanations[0]` (same convention as the "insufficient data" case
+    below) — the feature names are spelled out there, not just in the
+    structured fields, since that string is what actually reaches the app
+    in that path.
+    """
+    available = [f for f in FEATURES if f in cleaned]
+    effective_age = chronological_age if chronological_age is not None else cleaned.get("age")
+    return {
+        "can_predict": False,
+        "biological_age": None,
+        "chronological_age": round(float(effective_age), 1) if effective_age is not None else None,
+        "prediction_method": "No Prediction — Missing Required Data",
+        "model_type": "",
+        "model_description": "",
+        "data_period": "Single snapshot",
+        "features_used": cleaned,
+        "unavailable": [{"name": f, "reason": "Not supplied."} for f in FEATURES if f not in cleaned],
+        "additional_input_detected": [],
+        "data_quality_percent": round(len(available) / len(FEATURES) * 100.0, 1),
+        "adjustments": [],
+        "missing_required": missing,
+        "required_features": list(REQUIRED_FEATURES),
+        "explanations": [
+            "Minimum required data is not available to calculate biological age. "
+            f"Missing: {', '.join(missing)}. These parameters must always be "
+            f"available: {', '.join(REQUIRED_FEATURES)}."
+        ],
+    }
+
+
 def _predict(
-    chronological_age: float, features: Dict[str, Any], gender: Optional[str]
+    chronological_age: Optional[float], features: Dict[str, Any], gender: Optional[str]
 ) -> Dict[str, Any]:
     """Validate -> build the availability mask -> transform -> predict.
 
-    `age` is always treated as available: it comes from the already-
-    validated `chronological_age` parameter, not from `features`, so it
-    can't be missing or out of range by the time it gets here. `gender` is
-    taken from the top-level parameter only if the caller didn't already
-    put it in `features`.
+    `chronological_age` is now optional: when the caller has no age to give
+    (e.g. the database-sourced path found no date of birth on file), `age`
+    simply stays absent from `features` like any other feature, and the
+    REQUIRED_FEATURES check below reports it as missing along with anything
+    else — one unified code path rather than a special case for age alone.
+    `gender` is taken from the top-level parameter only if the caller didn't
+    already put it in `features`.
     """
     merged = dict(features or {})
-    merged.setdefault("age", chronological_age)
+    if chronological_age is not None:
+        merged.setdefault("age", chronological_age)
     has_gender = any(str(k).strip().lower() == "gender" for k in merged)
     if gender and not has_gender:
         merged["gender"] = gender
@@ -146,7 +185,15 @@ def _predict(
         raise ValueError(next(iter(report["errors"].values())))
 
     cleaned = dict(report["cleaned_features"])
-    cleaned["age"] = float(chronological_age)
+    if chronological_age is not None:
+        cleaned["age"] = float(chronological_age)
+
+    # Some of the 12 must always be present (REQUIRED_FEATURES) or this
+    # refuses to produce a number at all, rather than predicting from a
+    # sparser set than that floor allows.
+    missing_required = [f for f in REQUIRED_FEATURES if cleaned.get(f) is None]
+    if missing_required:
+        return _missing_required_result(cleaned, chronological_age, missing_required)
 
     # Unlike the model's raw behaviour (it will happily impute every
     # missing value and return something close to the training-set mean
@@ -155,12 +202,15 @@ def _predict(
     # required at least one real signal (activity or sleep) too. Returning
     # can_predict: False (rather than raising) matches how the old cascade
     # signalled "ran, but not enough data" — the action handler maps that
-    # to a 422, not a 400.
+    # to a 422, not a 400. In practice REQUIRED_FEATURES (6 names, 5 of them
+    # not "age") already guarantees this can't trip once the check above has
+    # passed; kept as a defensive fallback in case REQUIRED_FEATURES is ever
+    # narrowed.
     if not any(k != "age" for k in cleaned):
         return {
             "can_predict": False,
             "biological_age": None,
-            "chronological_age": round(float(chronological_age), 1),
+            "chronological_age": round(float(chronological_age), 1) if chronological_age is not None else None,
             "prediction_method": "No Prediction — Insufficient Validated Data",
             "model_type": "",
             "model_description": "",
@@ -249,15 +299,24 @@ def calculate_biological_age(
 
 
 def calculate_biological_age_from_features(
-    chronological_age: float,
+    chronological_age: Optional[float],
     features: Dict[str, Any],
     gender: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """No file: validate a features dict and run the model directly."""
-    if not isinstance(features, dict) or not features:
-        raise ValueError("features must be a non-empty object.")
+    """No file: validate a features dict and run the model directly.
 
-    result = _predict(chronological_age, features, gender)
+    `chronological_age` and `features` may each be empty/None — that is no
+    longer a ValueError here. REQUIRED_FEATURES being unmet (which an empty
+    `features` with no age obviously is) is reported as a proper
+    can_predict: False result by `_predict`, not raised, so the caller (the
+    database-sourced path, which may have nothing at all for a brand-new
+    user) gets the same structured "missing required" response as any other
+    partially-missing case rather than a generic exception.
+    """
+    if features is not None and not isinstance(features, dict):
+        raise ValueError("features must be an object.")
+
+    result = _predict(chronological_age, features or {}, gender)
     return _shape_result(result, gender=gender, return_features=False)
 
 
@@ -291,6 +350,14 @@ def _shape_result(
         "adjustments": result.get("adjustments", []),
         "explanations": result.get("explanations", []),
     }
+
+    # Only present on a can_predict: False result produced by the
+    # REQUIRED_FEATURES gate (_missing_required_result) — omitted entirely
+    # otherwise, rather than sent as empty/None, so the app can use their
+    # mere presence as the signal.
+    if "missing_required" in result:
+        shaped["missing_required"] = result["missing_required"]
+        shaped["required_features"] = result["required_features"]
 
     if return_features:
         shaped["features"] = result.get("features_used", {})

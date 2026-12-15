@@ -1217,35 +1217,36 @@ def handle_context(body: dict, principal: Principal, session: Session) -> dict[s
 # --------------------------------------------------------------------------
 
 
-def _stored_bio_features(session: Session, user_id: str) -> tuple[dict[str, Any], Optional[str]]:
-    """Biological-age inputs already on the account, and the profile's sex."""
-    try:
-        features = HealthRepository(session, user_id).stored_features(date.today())
-        profile, _ = UserRepository(session).get_profile(user_id)
-    except Exception:  # filling in is a bonus; never fail the calculation for it
-        logger.warning("BIOAGE could not read stored features", exc_info=True)
-        return {}, None
-    if profile.weight_kg:
-        features["weight_kg"] = profile.weight_kg
-    if profile.height_cm:
-        features["height_cm"] = profile.height_cm
-    return features, (profile.sex or None)
-
-
 @action("biological_age_calculator")
 def handle_biological_age_calculator(
     body: dict, principal: Principal, session: Session
 ) -> dict[str, Any]:
-    """Calculate biological age from daily wearable summaries.
+    """Calculate biological age.
 
     Two ways in: a CSV/JSON file of daily metrics (attachment bytes, a
     stored attachment_id, or raw x/y/z accelerometer axes which get reduced
-    to ENMO), or a `features` dict with no file at all — the app can use
-    whichever it already has on hand for a given user.
+    to ENMO), or nothing at all — the common case. With no file, every one
+    of the model's 12 inputs is read from this week's stored row in
+    bioage_weekly_input (refreshed first so a just-synced value is never
+    stale; docs/biological_age_weekly_inputs.md), including chronological
+    age itself, computed from the profile's date of birth. `features` and/or
+    `chronological_age` in the body still work as explicit overrides on top
+    of the stored values, for testing/support — the app does not need to
+    send either for ordinary use.
     """
     import traceback
 
     stage = "init"
+    logger.info(
+        "BIOAGE[%s] stage=%s ENTER has_attachments=%s has_features=%s "
+        "has_chronological_age=%s has_gender=%s",
+        principal.user_id,
+        stage,
+        bool(body.get("attachments")),
+        isinstance(body.get("features"), dict) and bool(body.get("features")),
+        body.get("chronological_age") is not None,
+        bool(body.get("gender")),
+    )
     try:
         # --- 1. import module ------------------------------------------------
         stage = "import"
@@ -1262,19 +1263,26 @@ def handle_biological_age_calculator(
             ) from exc
 
         # --- 2. validate structured params ----------------------------------
+        # chronological_age is no longer required up front: with no file,
+        # it defaults to the stored week's `age` (from date of birth); the
+        # file-upload branch below still requires it explicitly, since a
+        # CSV/JSON of daily metrics carries no birth date of its own.
         stage = "validate_age"
-        try:
-            chronological_age = float(body.get("chronological_age"))
-        except (TypeError, ValueError) as exc:
-            raise HTTPException(
-                status_code=400,
-                detail="chronological_age: required, must be a number between 1 and 120",
-            ) from exc
-        if not (0 < chronological_age <= 120):
-            raise HTTPException(
-                status_code=400,
-                detail="chronological_age: must be between 1 and 120 years",
-            )
+        raw_age = body.get("chronological_age")
+        chronological_age: Optional[float] = None
+        if raw_age is not None:
+            try:
+                chronological_age = float(raw_age)
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(
+                    status_code=400,
+                    detail="chronological_age: must be a number between 1 and 120",
+                ) from exc
+            if not (0 < chronological_age <= 120):
+                raise HTTPException(
+                    status_code=400,
+                    detail="chronological_age: must be between 1 and 120 years",
+                )
 
         # gender is accepted and echoed back, but no model in the cascade
         # consumes it — it is not required.
@@ -1283,16 +1291,28 @@ def handle_biological_age_calculator(
 
         return_features = _parse_bool(body.get("return_features", False))
         logger.info(
-            "BIOAGE[%s] stage=%s age=%.1f gender=%s return_features=%s",
+            "BIOAGE[%s] stage=%s age=%s gender=%s return_features=%s",
             principal.user_id, stage, chronological_age, gender, return_features,
         )
 
-        # --- 3. resolve input: a file, or a features dict --------------------
+        # --- 3. resolve input: a file, or the stored weekly inputs -----------
         stage = "resolve_input"
         raw_attachments = body.get("attachments") or []
         features = body.get("features")
+        week_start: Optional[date] = None
+        logger.info(
+            "BIOAGE[%s] stage=%s source=%s",
+            principal.user_id,
+            stage,
+            "file_attachment" if (isinstance(raw_attachments, list) and raw_attachments) else "weekly_inputs",
+        )
 
         if isinstance(raw_attachments, list) and raw_attachments:
+            if chronological_age is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail="chronological_age: required, must be a number between 1 and 120, when providing a file",
+                )
             first = raw_attachments[0]
             file_bytes: bytes | None = None
             filename = "data.csv"
@@ -1359,30 +1379,60 @@ def handle_biological_age_calculator(
                 )
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
+            logger.info(
+                "BIOAGE[%s] stage=%s source=file can_predict=%s data_quality_percent=%s",
+                principal.user_id, stage, result.get("can_predict"), result.get("data_quality_percent"),
+            )
 
         else:
-            # What the app sends wins; anything it leaves out is filled from
-            # what the account already holds, so a thin request is not a thin
-            # answer.
+            # Default source is this week's stored inputs; an explicit
+            # `features`/`chronological_age`/`gender` in the body overrides
+            # only the names it actually supplies.
             supplied = features if isinstance(features, dict) else {}
-            stage = "stored_features"
-            stored, stored_sex = _stored_bio_features(session, principal.user_id)
-            from packages.biological_age.parameter_validator import ALIASES
+            stage = "weekly_inputs"
+            from packages.biological_age.parameter_validator import ALIASES, FEATURES
+            from packages.biological_age.weekly_inputs import load_weeks, refresh_recent_weeks
 
-            given = {ALIASES.get(str(k), str(k)) for k in supplied}
+            stored: dict[str, Any] = {}
+            try:
+                refresh_recent_weeks(session, principal.user_id)  # the running week is always current
+                weekly_rows = load_weeks(session, principal.user_id, weeks=1)
+            except Exception:
+                logger.warning(
+                    "BIOAGE[%s] could not refresh/load weekly inputs",
+                    principal.user_id,
+                    exc_info=True,
+                )
+                weekly_rows = []
+            if weekly_rows:
+                week_row = weekly_rows[0]
+                week_start = date.fromisoformat(week_row["week_start"])
+                stored = {k: week_row.get(k) for k in FEATURES if week_row.get(k) is not None}
+                logger.info(
+                    "BIOAGE[%s] stage=%s week_start=%s week_end=%s days_in_window=%s "
+                    "stored=%d/12 %s",
+                    principal.user_id, stage, week_row.get("week_start"), week_row.get("week_end"),
+                    week_row.get("days_in_window"), len(stored), stored,
+                )
+            else:
+                logger.info(
+                    "BIOAGE[%s] stage=%s no stored weekly row found for this user",
+                    principal.user_id, stage,
+                )
+
+            given = {ALIASES.get(str(k).strip().lower(), str(k).strip().lower()) for k in supplied}
             filled = {k: v for k, v in stored.items() if k not in given}
             features = {**filled, **supplied}
-            gender = gender or stored_sex
-            if not features:
-                raise HTTPException(
-                    status_code=400,
-                    detail=(
-                        "provide either 'attachments' (a CSV/JSON file of daily "
-                        "wearable metrics) or 'features' (an object of biometric "
-                        "values, e.g. {\"activity_mean\": 8000, \"sleep_hours\": 7.5, "
-                        "\"resting_heart_rate\": 60, \"hrv\": 55})"
-                    ),
-                )
+            gender = gender or stored.get("gender")
+            if chronological_age is None and features.get("age") is not None:
+                chronological_age = float(features["age"])
+            logger.info(
+                "BIOAGE[%s] stage=%s merged=%d/12 filled_from_db=%s overridden_by_request=%s "
+                "resolved_age=%s resolved_gender=%s",
+                principal.user_id, stage, len(features), sorted(filled), sorted(given & set(supplied)),
+                chronological_age, gender,
+            )
+
             stage = "calculate"
             try:
                 result = calculate_biological_age_from_features(
@@ -1392,13 +1442,22 @@ def handle_biological_age_calculator(
                 )
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
-            result = {**result, "filled_from_account": sorted(filled)}
+            logger.info(
+                "BIOAGE[%s] stage=%s source=database can_predict=%s missing_required=%s "
+                "data_quality_percent=%s",
+                principal.user_id, stage, result.get("can_predict"),
+                result.get("missing_required"), result.get("data_quality_percent"),
+            )
+            result = {
+                **result,
+                "filled_from_account": sorted(filled),
+                "parameters_source": "database",
+            }
 
         # --- 3b. lifestyle + biomarker layers (best-effort, never fatal) ------
         # Two independent, additive layers on top of the physiological
         # model's own output — see docs/biological_age_habit_pipeline_plan.md.
-        # Each is guarded on its own, same philosophy as _stored_bio_features
-        # above: a bug in either must never turn a working bio-age response
+        # Each is guarded on its own: a bug in either must never turn a working bio-age response
         # into a 500, and a user with no data in either layer gets back
         # exactly today's response, unchanged.
         if result.get("can_predict", True):
@@ -1412,25 +1471,75 @@ def handle_biological_age_calculator(
                     result.setdefault("adjustments", []).append(
                         {"layer": "lifestyle", "years": lifestyle["total_years"], "by_factor": lifestyle["by_factor"]}
                     )
+                logger.info(
+                    "BIOAGE[%s] stage=%s factors=%s years=%s",
+                    principal.user_id, stage, sorted(factors), lifestyle["total_years"],
+                )
             except Exception:
                 logger.warning("BIOAGE[%s] lifestyle adjustment skipped", principal.user_id, exc_info=True)
 
             stage = "biomarker_adjustment"
             try:
                 from packages.biological_age import compute_biomarker_delta, compute_phenoage
+                from packages.biological_age.phenoage_calculator import MIN_MARKERS_REQUIRED
 
                 markers = HealthRepository(session, principal.user_id).latest_biomarkers()
-                # compute_biomarker_delta caps the swing this layer can cause
-                # (packages/biological_age/phenoage_calculator.py —
-                # BIOMARKER_DELTA_CAP_YEARS); compute_phenoage alone is
-                # fetched separately only to show the raw PhenoAge number in
-                # the response, never used directly in the arithmetic below.
-                biomarker_years = compute_biomarker_delta(markers, chronological_age)
-                if biomarker_years is not None:
-                    phenoage = compute_phenoage(markers, chronological_age)
-                    result.setdefault("adjustments", []).append(
-                        {"layer": "biomarkers", "years": biomarker_years, "phenoage": phenoage}
+                available_count = len(markers)
+                logger.info(
+                    "BIOAGE[%s] stage=%s available=%d/9 required_minimum=%d names=%s",
+                    principal.user_id, stage, available_count, MIN_MARKERS_REQUIRED, sorted(markers),
+                )
+                if available_count < MIN_MARKERS_REQUIRED:
+                    # Fewer than the minimum: never send partial biomarker
+                    # values, just a plain caption the app can show as-is —
+                    # compute_phenoage would refuse anyway (returns None
+                    # below this threshold), so there is nothing to compute.
+                    result["biomarkers_status"] = {
+                        "available_count": available_count,
+                        "required_minimum": MIN_MARKERS_REQUIRED,
+                        "sufficient": False,
+                        "message": (
+                            f"Biomarkers available ({available_count}) are fewer than the "
+                            f"minimum of {MIN_MARKERS_REQUIRED} required to include this layer."
+                        ),
+                    }
+                    logger.info(
+                        "BIOAGE[%s] stage=%s skipped: fewer than %d biomarkers available",
+                        principal.user_id, stage, MIN_MARKERS_REQUIRED,
                     )
+                else:
+                    # compute_biomarker_delta caps the swing this layer can cause
+                    # (packages/biological_age/phenoage_calculator.py —
+                    # BIOMARKER_DELTA_CAP_YEARS); compute_phenoage alone is
+                    # fetched separately only to show the raw PhenoAge number in
+                    # the response, never used directly in the arithmetic below.
+                    biomarker_years = compute_biomarker_delta(markers, chronological_age)
+                    if biomarker_years is not None:
+                        phenoage = compute_phenoage(markers, chronological_age)
+                        result.setdefault("adjustments", []).append(
+                            {
+                                "layer": "biomarkers",
+                                "years": biomarker_years,
+                                "phenoage": phenoage,
+                                "used": markers,
+                            }
+                        )
+                        result["biomarkers_status"] = {
+                            "available_count": available_count,
+                            "required_minimum": MIN_MARKERS_REQUIRED,
+                            "sufficient": True,
+                            "used": markers,
+                        }
+                        logger.info(
+                            "BIOAGE[%s] stage=%s included: phenoage=%s delta_years=%s",
+                            principal.user_id, stage, phenoage, biomarker_years,
+                        )
+                    else:
+                        logger.info(
+                            "BIOAGE[%s] stage=%s phenoage computation returned None despite "
+                            "%d markers available",
+                            principal.user_id, stage, available_count,
+                        )
             except Exception:
                 logger.warning("BIOAGE[%s] biomarker adjustment skipped", principal.user_id, exc_info=True)
 
@@ -1441,20 +1550,56 @@ def handle_biological_age_calculator(
                     adjusted = max(1.0, min(120.0, bio_age + total_adjustment_years))
                     result["predicted_biological_age"] = round(adjusted, 1)
                     result["biological_age_advance"] = round(adjusted - chronological_age, 2)
+            logger.info(
+                "BIOAGE[%s] stage=adjustments_merged total_adjustment_years=%s final_predicted=%s",
+                principal.user_id, total_adjustment_years, result.get("predicted_biological_age"),
+            )
             stage = "calculate"
 
         if not result.get("can_predict", True):
             explanation = (result.get("explanations") or [
                 "Insufficient validated data to compute biological age."
             ])[0]
+            logger.info(
+                "BIOAGE[%s] stage=%s REFUSED (422): %s",
+                principal.user_id, stage, explanation,
+            )
             raise HTTPException(status_code=422, detail=explanation)
 
+        # Record this result against the week whose stored inputs produced
+        # it (migration 019's calculated_bio_age) — only reachable with a
+        # known week_start, i.e. the database-sourced path above; the
+        # file-upload path has no single week to attach a result to.
+        if week_start is not None:
+            stage = "store_weekly_result"
+            try:
+                from packages.biological_age.weekly_inputs import store_calculated_bio_age
+
+                stored_ok = store_calculated_bio_age(
+                    session, principal.user_id, week_start, result.get("predicted_biological_age")
+                )
+                logger.info(
+                    "BIOAGE[%s] stage=%s week_start=%s value=%s stored=%s",
+                    principal.user_id, stage, week_start,
+                    result.get("predicted_biological_age"), stored_ok,
+                )
+            except Exception:
+                logger.warning(
+                    "BIOAGE[%s] could not store calculated_bio_age for week %s",
+                    principal.user_id,
+                    week_start,
+                    exc_info=True,
+                )
+            stage = "calculate"
+
         logger.info(
-            "BIOAGE[%s] stage=calculate done predicted=%s advance=%s method=%s",
+            "BIOAGE[%s] stage=calculate done predicted=%s advance=%s method=%s "
+            "biomarkers_status=%s",
             principal.user_id,
             result.get("predicted_biological_age"),
             result.get("biological_age_advance"),
             result.get("prediction_method"),
+            result.get("biomarkers_status"),
         )
 
         # --- 4. build response ------------------------------------------------
@@ -1471,6 +1616,10 @@ def handle_biological_age_calculator(
                 status_code=500,
                 detail=f"response serialization failed ({type(exc).__name__}: {exc})",
             ) from exc
+        logger.info(
+            "BIOAGE[%s] stage=%s SENT response_keys=%s",
+            principal.user_id, "sent", sorted(safe.keys()),
+        )
         return safe
 
     except HTTPException:

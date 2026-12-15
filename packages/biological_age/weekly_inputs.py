@@ -202,6 +202,24 @@ def refresh_week(session: Session, user_id: str, day: date, today: Optional[date
             "days_in_window": row["n"], "days_with_data": result["days_with_data"]}
 
 
+def store_calculated_bio_age(
+    session: Session, user_id: str, week_start: date, value: Optional[float]
+) -> bool:
+    """Record biological_age_calculator's own result against the week whose
+    stored inputs produced it (migration 019's `calculated_bio_age`). A
+    no-op, returning False, when there is no row for that week to attach it
+    to (e.g. the calculation ran entirely from request overrides with no
+    matching stored week) or when there is no number to store.
+    """
+    if value is None:
+        return False
+    updated = session.execute(
+        text(f"UPDATE {TABLE} SET calculated_bio_age = :v WHERE user_id = :uid AND week_start = :ws"),
+        {"v": value, "uid": user_id, "ws": week_start},
+    ).rowcount
+    return bool(updated)
+
+
 def prune(session: Session, user_id: Optional[str] = None, today: Optional[date] = None, keep: int = WEEKS_KEPT) -> int:
     """Delete rows older than the last `keep` weeks (one user, or all). Returns the count."""
     monday, _ = week_bounds(today or date.today())
@@ -223,10 +241,16 @@ def refresh_recent_weeks(session: Session, user_id: str, today: Optional[date] =
 
 
 def load_weeks(session: Session, user_id: str, weeks: int) -> list[dict[str, Any]]:
-    """Stored rows, newest week first."""
+    """Stored rows, newest week first. `calculated_bio_age` is an output
+    (biological_age_calculator's own last result for that week, written by
+    store_calculated_bio_age), not one of the 12 inputs — read here but
+    deliberately excluded from COLUMNS, which refresh_week() uses to
+    recompute and overwrite the inputs only.
+    """
     rows = session.execute(
         text(
-            f"SELECT week_start, week_end, days_in_window, days_with_data, {', '.join(COLUMNS)} "
+            f"SELECT week_start, week_end, days_in_window, days_with_data, calculated_bio_age, "
+            f"{', '.join(COLUMNS)} "
             f"FROM {TABLE} WHERE user_id = :uid ORDER BY week_start DESC LIMIT :n"
         ),
         {"uid": user_id, "n": weeks},

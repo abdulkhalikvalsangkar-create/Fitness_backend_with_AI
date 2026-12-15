@@ -22,7 +22,8 @@ CREATE TABLE user_profile (user_id TEXT, date_of_birth DATE, sex TEXT, height_cm
 CREATE TABLE bioage_weekly_input (user_id TEXT, week_start DATE, week_end DATE, days_in_window INT,
   age INT, gender TEXT, height_cm REAL, weight_kg REAL, hrv REAL, resting_heart_rate REAL,
   calories_burned REAL, activity_type TEXT, activity_type_raw TEXT, fitness_level TEXT,
-  recovery_score REAL, day_strain REAL, sleep_hours REAL, days_with_data TEXT,
+  recovery_score REAL, day_strain REAL, sleep_hours REAL, calculated_bio_age REAL,
+  days_with_data TEXT,
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (user_id, week_start));
 """
 

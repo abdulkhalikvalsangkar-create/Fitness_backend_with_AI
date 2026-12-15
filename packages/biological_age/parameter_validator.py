@@ -31,6 +31,16 @@ FEATURES = [
 
 CATEGORICAL_FEATURES = {"gender", "activity_type", "fitness_level"}
 
+# Of the 12, these must always be available or the calculator refuses to
+# produce a number at all (packages/biological_age/biological_age_calculator.py
+# ::_missing_required_result) rather than silently predicting from a sparser
+# set than this. All six are already filled in by the backend's own weekly
+# computation (packages/biological_age/weekly_inputs.py) whenever the user has
+# a date of birth, a profile sex, a height/weight on file, and any recovery or
+# strain data for the week — so in practice this should rarely trip for a user
+# with a reasonably complete profile and at least some synced data.
+REQUIRED_FEATURES = ("age", "gender", "height_cm", "weight_kg", "recovery_score", "day_strain")
+
 NUMERIC_RANGES: Dict[str, tuple[float, float]] = {
     "age": (1, 120),
     "height_cm": (30, 250),
