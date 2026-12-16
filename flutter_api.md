@@ -190,6 +190,24 @@ Read this section first — it's the reason this file exists.
       re-running the calculation.
     Full detail, exact messages, and both biomarkers_status shapes in §4.5
     and §4.5.2.
+19. **(2026-12-16) New `plain_reason` field on every `ingredient_table` row.**
+    Fixes a real bug: a row's caption could read literally "restricted in
+    INTL" — `INTL` is an internal fallback code, not a country, and a raw
+    IARC group number or GHS code (e.g. "H317") is meaningless without a
+    chemistry background. `plain_reason` is always plain English, safe to
+    show as-is; `chemicals[]`/`additives[]`'s existing `reason` field gets
+    the same treatment (no wire-shape change there, just better wording).
+    The raw fields (`restricted_in`, `iarc_group`, etc.) are unchanged if you
+    build your own copy — just don't print them verbatim. See §5's `rows[]`
+    section.
+    **Action needed on the app side:** find wherever the Ingredients tab
+    builds that per-row caption today. If it already just shows the
+    backend's string, no change — you're reading a field that now has
+    better wording for free. If it instead assembles its own text from
+    `restricted_in`/`iarc_group`/`banned_in`/raw GHS codes (the likely
+    source of "restricted in INTL"), replace that logic with simply
+    displaying `rows[].plain_reason` as-is. Nothing else in the request or
+    response shape changes.
 
 ---
 
@@ -2065,11 +2083,28 @@ Chemicals and Additives tabs are separate, smaller views built from the
   "restricted_in": [],
   "caveat": null,
   "rules_fired": [],
+  "plain_reason": "not recognised in our ingredient database yet", // (2026-12-16) see below
   "is_chemical": false,                // (2026-12-09) true for exactly the items also in chemicals[]
   "is_additive": false,                // (2026-12-09) true for exactly the items also in additives[]
   "personal_flags": ["contains groundnut, which is the same allergen as your declared peanuts"]
 }
 ```
+
+**`plain_reason` (added 2026-12-16) — show this, don't build your own caption
+from `restricted_in`/`iarc_group`/raw GHS codes.** Real bug this closes: a
+row's caption read literally **"restricted in INTL"** — `INTL` is an
+internal fallback code (no specific country was on file for that
+restriction), not a country, and a raw IARC group number or GHS H-code
+(e.g. `"H317"`) is equally meaningless to someone with no chemistry
+background. `plain_reason` is the same deterministic translation already
+used for `chemicals[]`/`additives[]`'s `reason` field (below) — e.g.
+`"restricted in some countries"`, `"restricted in the EU and India"`,
+`"may irritate skin"`, `"known to cause cancer in humans"` vs. `"possibly
+causes cancer in humans"` (the IARC group distinction is kept, just put in
+plain words — never flattened to one generic phrase, since that would lose
+a real safety-relevant difference). The raw fields (`restricted_in`,
+`iarc_group`, etc.) are unchanged and still there if you want to build
+custom copy — just don't print any of them verbatim to the user.
 
 **`is_chemical`/`is_additive` (added 2026-12-09)** answer your "chemical or
 additive" question directly on each row — no need to cross-reference
@@ -2118,7 +2153,7 @@ Same item shape in both lists:
   "personal_flags": [],               // reasons tied to this ingredient's position, if any
   "position": 4,                      // 1-based, matches rows[].position
   "status": "avoid",                  // avoid | caution | good | unverified
-  "reason": "Preservative"            // short, deterministic — compose your own copy from the fields above instead if you want different wording
+  "reason": "Preservative"            // short, deterministic, plain language — safe to show as-is (see plain_reason above for the same guarantee on rows[])
 }
 ```
 

@@ -33,8 +33,19 @@ class ItemReasonTests(unittest.TestCase):
         hazard = _hazard(hazard_level=HazardLevel.HIGH, ghs_codes=["H302", "H315"])
         reason = _item_reason(hazard, [])
         self.assertNotEqual(reason, "no concerns on record")
-        self.assertIn("H302", reason)
-        self.assertIn("H315", reason)
+        # Plain language, not the raw H-codes (real bug: a caption that
+        # literally read "restricted in INTL" / a raw regulatory code with
+        # no translation for a general reader).
+        self.assertNotIn("H302", reason)
+        self.assertNotIn("H315", reason)
+        self.assertIn("may be harmful if swallowed", reason)
+        self.assertIn("may irritate skin", reason)
+
+    def test_unmapped_ghs_code_still_says_something_true_not_the_raw_code(self) -> None:
+        hazard = _hazard(hazard_level=HazardLevel.HIGH, ghs_codes=["H999"])
+        reason = _item_reason(hazard, [])
+        self.assertNotIn("H999", reason)
+        self.assertEqual(reason, "carries an official chemical hazard classification")
 
     def test_genuinely_no_signal_still_says_no_concerns(self) -> None:
         hazard = _hazard(hazard_level=HazardLevel.NONE)
@@ -53,7 +64,34 @@ class ItemReasonTests(unittest.TestCase):
             ghs_codes=["H302"],
         )
         reason = _item_reason(hazard, [])
-        self.assertEqual(reason, "Preservative, flagged hazard classification: H302")
+        self.assertEqual(reason, "Preservative, may be harmful if swallowed")
+
+    def test_jurisdiction_codes_are_translated_to_plain_language(self) -> None:
+        # Real bug this fixes: a caption that literally read "restricted in
+        # INTL" -- INTL is not a country, it's a fallback meaning "no
+        # specific country was recorded", not confirmed worldwide.
+        hazard = _hazard(hazard_level=HazardLevel.LOW, restricted_in=["INTL"])
+        self.assertEqual(_item_reason(hazard, []), "restricted in some countries")
+
+    def test_known_jurisdiction_codes_become_country_names(self) -> None:
+        hazard = _hazard(hazard_level=HazardLevel.LOW, banned_in=["EU", "IN"])
+        self.assertEqual(_item_reason(hazard, []), "banned in the EU and India")
+
+    def test_iarc_group_distinctions_are_preserved_not_flattened(self) -> None:
+        # Group 1 (known) and group 2B (possible) must read differently --
+        # collapsing both to one generic "may cause cancer" phrase would
+        # lose a real, safety-relevant confidence distinction.
+        known = _hazard(hazard_level=HazardLevel.MODERATE, iarc_group="1")
+        possible = _hazard(hazard_level=HazardLevel.MODERATE, iarc_group="2B")
+        self.assertIn("known to cause cancer", _item_reason(known, []))
+        self.assertIn("possibly causes cancer", _item_reason(possible, []))
+        self.assertNotIn("IARC", _item_reason(known, []))
+
+    def test_endocrine_flag_is_plain_language(self) -> None:
+        hazard = _hazard(hazard_level=HazardLevel.LOW, endocrine_flag=True)
+        reason = _item_reason(hazard, [])
+        self.assertNotIn("endocrine disruptor", reason)
+        self.assertIn("hormones", reason)
 
 
 if __name__ == "__main__":

@@ -394,10 +394,117 @@ def _item_status(hazard: HazardFinding, flags: list[PersonalFlag]) -> str:
     return "good"
 
 
+# Plain-language translations for the regulatory/scientific codes a hazard
+# finding carries. Real complaint this fixes: a per-ingredient caption read
+# literally "restricted in INTL" — jargon (a jurisdiction fallback code, not
+# a country) a general reader has no way to parse. Codes not covered by a
+# dict below fall back to something honest but still non-technical, never
+# the raw code — see each dict's own use below.
+
+# The jurisdiction column only ever holds these four values (the DB column's
+# own comment: "EU | US | IN | INTL" — packages/storage/migrations/002_*.sql).
+# INTL is not a country; it is what gets recorded when a restriction/ban is
+# on file but no specific country was — "some countries" is the honest,
+# plain reading of that, not "international" (which would overclaim a
+# worldwide rule that was never actually asserted).
+_JURISDICTION_PLAIN: dict[str, str] = {
+    "EU": "the EU",
+    "US": "the US",
+    "IN": "India",
+    "INTL": "some countries",
+}
+
+
+def _plain_jurisdictions(codes: list[str]) -> str:
+    names = [_JURISDICTION_PLAIN.get(code, code) for code in codes]
+    # Dedupe while keeping order — "some countries" must not repeat if both
+    # a specific country and an unspecified one were recorded.
+    seen: list[str] = []
+    for name in names:
+        if name not in seen:
+            seen.append(name)
+    if len(seen) == 1:
+        return seen[0]
+    return ", ".join(seen[:-1]) + f" and {seen[-1]}"
+
+
+# IARC's own classification system, in plain language. Deliberately NOT
+# flattened to one "may cause cancer" phrase for every group — group 1 (known)
+# and group 2B (possible) are genuinely different confidence levels, and a
+# user deciding whether to worry needs that distinction preserved, not lost
+# for the sake of simpler wording.
+_IARC_PLAIN: dict[str, str] = {
+    "1": "known to cause cancer in humans",
+    "2A": "probably causes cancer in humans",
+    "2B": "possibly causes cancer in humans",
+    "3": "not enough evidence yet to say whether it causes cancer",
+    "4": "probably does not cause cancer in humans",
+}
+
+# GHS "H-statement" codes (the UN/ECHA chemical hazard classification system)
+# a dossier can carry, translated into plain language. Covers every code this
+# codebase's own rules currently key off (packages/product/rules.py's
+# ghs_severe_health_hazard/ghs_irritant conditions) plus the other common
+# human-health H-codes a chemical's dossier can otherwise carry.
+_GHS_PLAIN: dict[str, str] = {
+    "H300": "can be fatal if swallowed",
+    "H301": "toxic if swallowed",
+    "H302": "may be harmful if swallowed",
+    "H304": "may be fatal if swallowed and it enters the airways",
+    "H310": "can be fatal in contact with skin",
+    "H311": "toxic in contact with skin",
+    "H312": "may be harmful in contact with skin",
+    "H314": "causes severe skin burns and eye damage",
+    "H315": "may irritate skin",
+    "H317": "may cause an allergic skin reaction",
+    "H318": "causes serious eye damage",
+    "H319": "may cause serious eye irritation",
+    "H320": "may irritate eyes",
+    "H330": "can be fatal if inhaled",
+    "H331": "toxic if inhaled",
+    "H332": "may be harmful if inhaled",
+    "H334": "may cause allergy, asthma symptoms or breathing difficulty if inhaled",
+    "H335": "may irritate the airways",
+    "H336": "may cause drowsiness or dizziness",
+    "H340": "may cause genetic damage",
+    "H341": "may possibly cause genetic damage",
+    "H350": "may cause cancer",
+    "H351": "may possibly cause cancer",
+    "H360": "may affect fertility or an unborn baby",
+    "H361": "may possibly affect fertility or an unborn baby",
+    "H362": "may be harmful to a breastfed child",
+    "H370": "causes damage to organs",
+    "H371": "may cause damage to organs",
+    "H372": "causes damage to organs from repeated or prolonged exposure",
+    "H373": "may cause damage to organs from repeated or prolonged exposure",
+}
+
+
+def _plain_ghs(codes: list[str]) -> str:
+    phrases = [_GHS_PLAIN.get(code) for code in codes]
+    known = [p for p in phrases if p is not None]
+    if known:
+        # Dedupe (several codes can map to the same plain phrase) while
+        # keeping order, same reasoning as _plain_jurisdictions.
+        seen: list[str] = []
+        for phrase in known:
+            if phrase not in seen:
+                seen.append(phrase)
+        return "; ".join(seen)
+    # No code in this finding is one we have plain wording for yet — still
+    # say something true and non-technical rather than printing a raw H-code
+    # or silently dropping the only signal this finding has.
+    return "carries an official chemical hazard classification"
+
+
 def _item_reason(hazard: HazardFinding, flags: list[PersonalFlag]) -> str:
-    """Short, deterministic — no model call. The app is free to compose its
-    own copy from the structured fields (functions, hazard_level, allergen,
-    endocrine, banned_in/restricted_in) instead of this string."""
+    """Short, deterministic, plain-language — no model call, and no raw
+    regulatory code (jurisdiction letters, IARC group, GHS H-code) ever
+    reaches this string verbatim. The app is free to compose its own copy
+    from the structured fields (functions, hazard_level, allergen,
+    endocrine, banned_in/restricted_in, iarc_group, ghs_codes) instead of
+    this string — those raw fields are unchanged, only this derived one is
+    translated."""
     if flags:
         return flags[0].reason
     if hazard.concentration_caveat:
@@ -407,15 +514,15 @@ def _item_reason(hazard: HazardFinding, flags: list[PersonalFlag]) -> str:
     if hazard.functions:
         parts.append(hazard.functions[0].capitalize())
     if hazard.iarc_group:
-        parts.append(f"IARC group {hazard.iarc_group}")
+        parts.append(_IARC_PLAIN.get(hazard.iarc_group, "reviewed for cancer risk by a research body"))
     if hazard.endocrine_flag:
-        parts.append("possible endocrine disruptor")
+        parts.append("may interfere with hormones")
     if hazard.banned_in:
-        parts.append(f"banned in {', '.join(hazard.banned_in)}")
+        parts.append(f"banned in {_plain_jurisdictions(hazard.banned_in)}")
     elif hazard.restricted_in:
-        parts.append(f"restricted in {', '.join(hazard.restricted_in)}")
+        parts.append(f"restricted in {_plain_jurisdictions(hazard.restricted_in)}")
     if hazard.allergen_flag:
-        parts.append("declarable allergen")
+        parts.append("a known allergen")
     if hazard.ghs_codes:
         # A hazard_level of moderate/high/avoid with no function, IARC group,
         # endocrine flag, banned/restricted jurisdiction or allergen flag set
@@ -423,7 +530,7 @@ def _item_reason(hazard: HazardFinding, flags: list[PersonalFlag]) -> str:
         # this, that case fell through to "no concerns on record", flatly
         # contradicting an "avoid"/"caution" status the app prints right
         # next to it.
-        parts.append(f"flagged hazard classification: {', '.join(hazard.ghs_codes)}")
+        parts.append(_plain_ghs(hazard.ghs_codes))
 
     if parts:
         return ", ".join(parts)
@@ -556,6 +663,17 @@ def product_blocks(analysis: "ProductAnalysis") -> list[AnswerBlock]:
     for ingredient in analysis.ingredients:
         hazard = hazards_by_id.get(ingredient.chemical_id or "")
         display_name = effective_display_name(ingredient)
+        row_flags = [f for f in analysis.personal_flags if f.position == ingredient.position]
+        if hazard is not None:
+            plain_reason = _item_reason(hazard, row_flags)
+        elif row_flags:
+            plain_reason = row_flags[0].reason
+        else:
+            # Never resolved to a known chemical at all (e.g. a garbled OCR
+            # token) — a different, honest statement from "reviewed, nothing
+            # found" (_item_reason's own "not yet reviewed"/"no concerns on
+            # record" both imply a dossier exists to review).
+            plain_reason = "not recognised in our ingredient database yet"
         rows.append(
             {
                 "position": ingredient.position + 1,
@@ -579,6 +697,14 @@ def product_blocks(analysis: "ProductAnalysis") -> list[AnswerBlock]:
                 "restricted_in": hazard.restricted_in if hazard else [],
                 "caveat": hazard.concentration_caveat if hazard else None,
                 "rules_fired": hazard.rule_ids if hazard else [],
+                # Plain-language, ready-to-show caption — e.g. "restricted in
+                # some countries" rather than a client having to turn
+                # restricted_in: ["INTL"] into its own copy and risk printing
+                # the raw jurisdiction/IARC/GHS code verbatim (real bug this
+                # fixes: a caption that literally read "restricted in INTL").
+                # The raw fields above are unchanged for a client that wants
+                # to build its own copy instead.
+                "plain_reason": plain_reason,
                 # Classification flags, computed with the exact same
                 # functions that build the chemicals[]/additives[] lists
                 # below — so a client filtering rows[] by these flags always
