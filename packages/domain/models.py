@@ -147,6 +147,7 @@ class MedicalSnapshot(Base):
     blood_pressure: Optional[str] = None
     hba1c: Optional[float] = None
     lipids: dict[str, float] = Field(default_factory=dict)
+    labs: dict[str, float] = Field(default_factory=dict)
     flags: list[str] = Field(default_factory=list)
     conditions: list[str] = Field(default_factory=list)
     allergies: list[str] = Field(default_factory=list)

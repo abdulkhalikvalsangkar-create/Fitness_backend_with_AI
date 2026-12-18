@@ -1,12 +1,10 @@
-"""lifestyle.sync: the app's own dedicated write path for the 3 self-
-reported lifestyle factors (smoking, alcohol, nutrition) that feed the
-biological-age calculator's lifestyle layer — the onboarding/profile path,
-as opposed to the chatbot's `save_lifestyle_factor` tool
-(packages/tools/health_tools.py), which exists for the same data mentioned
-mid-conversation. Both write to the same `user_lifestyle_factor` table
-through the same `LifestyleRepository.set_factor`, which merges rather
-than replaces, so either source can fill in a field the other left blank
-without erasing it.
+"""lifestyle.sync: the app's own, and now ONLY, write path for the 3
+self-reported lifestyle factors (smoking, alcohol, nutrition) that feed the
+biological-age calculator's lifestyle layer. The chatbot can read this data
+back (`get_lifestyle_factors`, packages/tools/health_tools.py) but can no
+longer write it — its old `save_lifestyle_factor` tool was removed
+(docs/chatbot_data_access.md Part 4, item A) because a chat-driven write
+here could go stale on the app's side with no way for the app to know.
 """
 
 from __future__ import annotations

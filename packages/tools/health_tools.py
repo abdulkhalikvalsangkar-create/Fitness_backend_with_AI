@@ -24,14 +24,14 @@ from sqlalchemy.orm import Session
 from packages.health import build_history
 
 from packages.biological_age.biomarker_validator import convert_and_validate_many
+from packages.biological_age.weekly_inputs import WEEKS_KEPT, load_weeks
 from packages.storage.repositories.conversation import ConversationRepository
 from packages.storage.repositories.health import KNOWN_METRICS, HealthRepository
-from packages.storage.repositories.lifestyle import (
-    KNOWN_FACTORS,
-    LifestyleRepository,
-    validate_factor_payload,
-)
+from packages.storage.repositories.lifestyle import LifestyleRepository
 from packages.storage.repositories.pending_write import PendingWriteRepository
+from packages.storage.repositories.sleep import SleepRepository
+
+HEALTH_SAMPLE_METRICS = ("steps", "heart_rate", "resting_heart_rate", "hrv")
 
 logger = logging.getLogger(__name__)
 
@@ -127,11 +127,87 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             "name": "get_latest_labs",
             "description": (
                 "The user's medical record: BMI, blood pressure, HbA1c, lipids, "
-                "conditions, allergies, and the 9 PhenoAge blood biomarkers (albumin, "
-                "creatinine, glucose, CRP, lymphocyte percent, MCV, RDW, ALP, WBC "
-                "count) — use this for any question about one of those lab values."
+                "other named labs, conditions, allergies, medications, and the 9 "
+                "PhenoAge blood biomarkers (albumin, creatinine, glucose, CRP, "
+                "lymphocyte percent, MCV, RDW, ALP, WBC count) — use this for any "
+                "question about one of those lab values, including current medications."
             ),
             "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_sleep_data",
+            "description": (
+                "Detailed sleep for one date: time asleep/in bed, stage breakdown "
+                "(deep/REM/light/awake), sleep score, sleep bank/debt, bed/wake "
+                "time, plus this user's sleep goal and typical efficiency."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "date": {"type": "string", "description": "ISO date, e.g. 2026-08-04"}
+                },
+                "required": ["date"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_health_samples",
+            "description": (
+                "Raw device-sample detail for one date — count, mean, min and max "
+                "of steps, heart_rate, resting_heart_rate or hrv readings, finer "
+                "grained than get_metrics_for_date's single daily figure."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "date": {"type": "string", "description": "ISO date, e.g. 2026-08-04"},
+                    "metric": {
+                        "type": "string",
+                        "enum": list(HEALTH_SAMPLE_METRICS),
+                        "description": "Omit to get every metric recorded that date.",
+                    },
+                },
+                "required": ["date"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_lifestyle_factors",
+            "description": (
+                "What this user has on file for the 3 self-reported lifestyle "
+                "factors: smoking, alcohol and nutrition score."
+            ),
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_biological_age_history",
+            "description": (
+                "The last stored weeks of biological-age data: each week's "
+                "computed biological age (null if never calculated for that "
+                "week) plus the 12 model inputs behind it (age, gender, height, "
+                "weight, HRV, resting heart rate, calories burned, activity type, "
+                "fitness level, recovery score, day strain, sleep hours). Never "
+                "calculates a new result — only reads what is already stored."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "weeks": {
+                        "type": "integer",
+                        "description": f"How many recent weeks, default {WEEKS_KEPT} (the most ever kept).",
+                    }
+                },
+            },
         },
     },
     {
@@ -217,49 +293,6 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
-            "name": "save_lifestyle_factor",
-            "description": (
-                "STAGES (does not save) one self-reported lifestyle factor the user "
-                "mentioned in chat: smoking, alcohol, or nutrition. Call once per "
-                "factor. An explicit 'never smoked' / 'never drinks' is a real "
-                "answer — pass 0, do not just omit the field. This call only STAGES "
-                "the value and returns a pending_token; nothing is written until the "
-                "user explicitly confirms in their own next message and you then "
-                "call confirm_pending_write with that token. Never call "
-                "confirm_pending_write in the same turn as this one."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "factor": {"type": "string", "enum": list(KNOWN_FACTORS)},
-                    "years_active": {
-                        "type": "number",
-                        "description": "smoking only: years smoked/vaped, 0 if never",
-                    },
-                    "intensity_per_day": {
-                        "type": "number",
-                        "description": "smoking only: cigarettes/day, or vaping frequency+strength as one number",
-                    },
-                    "years_since_quit": {
-                        "type": "number",
-                        "description": "smoking only: years since quitting, 0 if still active or never smoked",
-                    },
-                    "avg_drinks_per_week": {
-                        "type": "number",
-                        "description": "alcohol only: average standard drinks per week, 0 if never drinks",
-                    },
-                    "score": {
-                        "type": "number",
-                        "description": "nutrition only: a 0-100 diet-quality score",
-                    },
-                },
-                "required": ["factor"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
             "name": "save_vitals",
             "description": (
                 "STAGES (does not save) general vitals/medical-report values: BMI, "
@@ -298,8 +331,8 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "function": {
             "name": "confirm_pending_write",
             "description": (
-                "Actually performs a write that save_lab_biomarkers, "
-                "save_lifestyle_factor, or save_vitals previously staged. Call this "
+                "Actually performs a write that save_lab_biomarkers or "
+                "save_vitals previously staged. Call this "
                 "ONLY after the user has explicitly confirmed, in their own message, "
                 "that they want the staged values saved — a token from earlier in the "
                 "same turn is not a confirmation. If the user declines or doesn't "
@@ -346,6 +379,7 @@ class HealthToolset:
         self.repo = HealthRepository(session, user_id)
         self.conversation = ConversationRepository(session)
         self.lifestyle = LifestyleRepository(session, user_id)
+        self.sleep = SleepRepository(session, user_id)
         self.pending = PendingWriteRepository(session, user_id)
         self.call_log: list[str] = []
 
@@ -361,10 +395,13 @@ class HealthToolset:
             "list_activities": self.list_activities,
             "get_nutrition_day": self.get_nutrition_day,
             "get_latest_labs": self.get_latest_labs,
+            "get_sleep_data": self.get_sleep_data,
+            "get_health_samples": self.get_health_samples,
+            "get_lifestyle_factors": self.get_lifestyle_factors,
+            "get_biological_age_history": self.get_biological_age_history,
             "compare_periods": self.compare_periods,
             "recall_memory": self.recall_memory,
             "save_lab_biomarkers": self.save_lab_biomarkers,
-            "save_lifestyle_factor": self.save_lifestyle_factor,
             "save_vitals": self.save_vitals,
             "confirm_pending_write": self.confirm_pending_write,
         }.get(name)
@@ -525,8 +562,10 @@ class HealthToolset:
             "blood_pressure": medical.blood_pressure,
             "hba1c": medical.hba1c,
             "lipids": medical.lipids,
+            "labs": medical.labs,
             "conditions": medical.conditions,
             "allergies": medical.allergies,
+            "medications": medical.medications,
             "flags": medical.flags,
             "albumin_g_per_l": medical.albumin_g_per_l,
             "creatinine_umol_per_l": medical.creatinine_umol_per_l,
@@ -538,6 +577,50 @@ class HealthToolset:
             "alp_u_per_l": medical.alp_u_per_l,
             "wbc_k_per_ul": medical.wbc_k_per_ul,
         }
+
+    def get_sleep_data(self, date: str) -> dict[str, Any]:
+        parsed = _parse_date(date)
+        if parsed is None:
+            return {"error": f"could not parse date {date!r}; use YYYY-MM-DD"}
+        nights = self.sleep.nights(parsed, parsed)
+        night = nights.get(parsed)
+        settings = self.sleep.settings()
+        if night is None:
+            return {
+                "date": str(parsed),
+                "note": "no sleep data recorded for that date",
+                "sleep_goal_mins": settings["sleep_goal_mins"],
+            }
+        return {
+            "date": str(parsed),
+            **night,
+            "sleep_goal_mins": settings["sleep_goal_mins"],
+            "avg_sleep_efficiency": settings["avg_sleep_efficiency"],
+        }
+
+    def get_health_samples(self, date: str, metric: Optional[str] = None) -> dict[str, Any]:
+        parsed = _parse_date(date)
+        if parsed is None:
+            return {"error": f"could not parse date {date!r}; use YYYY-MM-DD"}
+        if metric and metric not in HEALTH_SAMPLE_METRICS:
+            return {"error": f"unknown metric {metric!r}", "known": list(HEALTH_SAMPLE_METRICS)}
+        stats = self.repo.sample_stats_for_date(parsed, metric)
+        if not stats:
+            return {"date": str(parsed), "samples": [], "note": "no raw samples recorded for that date"}
+        return {"date": str(parsed), "samples": stats}
+
+    def get_lifestyle_factors(self) -> dict[str, Any]:
+        factors = self.lifestyle.active_factors()
+        if not factors:
+            return {"factors": {}, "note": "no lifestyle factors on file"}
+        return {"factors": factors}
+
+    def get_biological_age_history(self, weeks: int = WEEKS_KEPT) -> dict[str, Any]:
+        weeks = max(1, min(weeks, WEEKS_KEPT))
+        rows = load_weeks(self.session, self.user_id, weeks)
+        if not rows:
+            return {"weeks": [], "note": "no stored biological-age data for this user yet"}
+        return {"weeks": rows}
 
     def compare_periods(self, metric: str, days: int = 7) -> dict[str, Any]:
         if metric not in KNOWN_METRICS and metric not in DERIVED_METRICS:
@@ -632,34 +715,6 @@ class HealthToolset:
             "instruction": (
                 "Not saved yet. Describe these values to the user and ask them to "
                 "confirm before calling confirm_pending_write with this token."
-            ),
-        }
-
-    def save_lifestyle_factor(self, factor: str, **fields: Any) -> dict[str, Any]:
-        """Validated by the same FACTOR_FIELDS ranges the app's own
-        lifestyle.sync action uses (packages/storage/repositories/lifestyle.py)
-        — a chat-driven value is never trusted further than a typed one.
-        Previously this path had no validation at all: a negative
-        years_active or a non-numeric value would either compute a
-        logically backwards contribution or crash compute_lifestyle_delta
-        for all three factors at once, silently."""
-        payload = {k: v for k, v in fields.items() if v is not None}
-        cleaned, error = validate_factor_payload(factor, payload)
-        if error:
-            return {"error": error}
-
-        summary = f"{factor}: " + ", ".join(f"{k}={v}" for k, v in cleaned.items())
-        token = self.pending.stage(
-            self.session_id, "save_lifestyle_factor", {"factor": factor, "fields": cleaned}, summary
-        )
-        return {
-            "staged": True,
-            "pending_token": token,
-            "factor": factor,
-            "preview": cleaned,
-            "instruction": (
-                "Not saved yet. Describe this to the user and ask them to confirm "
-                "before calling confirm_pending_write with this token."
             ),
         }
 
@@ -779,13 +834,5 @@ class HealthToolset:
                 "tool": tool_name,
                 "report_date": payload["report_date"],
                 "saved": payload["values"],
-            }
-        if tool_name == "save_lifestyle_factor":
-            self.lifestyle.set_factor(payload["factor"], payload["fields"], source="chat", confidence=1.0)
-            return {
-                "confirmed": True,
-                "tool": tool_name,
-                "factor": payload["factor"],
-                "saved": payload["fields"],
             }
         return {"error": f"unknown staged tool '{tool_name}'"}

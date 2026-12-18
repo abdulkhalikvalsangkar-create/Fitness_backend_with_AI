@@ -64,15 +64,23 @@ How to answer:
   last: one item per line, every time, whether it's item 2 or item 22, and
   whether or not you break it into sub-headings. Never let later items run
   together on one line just because the list got long.
-- If a tool returns no data — or this user simply doesn't have the data their
-  question needs — say so in one direct line, but do not stop there. Follow
-  it with a general, evidence-based answer to their underlying question
-  anyway: typical reference ranges, general guidance, population-level
-  figures, whatever actually answers what they asked. Label it clearly as
-  general information, not their own data (e.g. "I don't have your own
-  numbers for this, but in general..."). A flat "I don't have that" with
-  nothing else leaves their real question unanswered — they still came here
-  wanting to know something.
+- If a tool returns no data — this user simply hasn't logged anything for
+  that metric/date/report yet — say so in one direct line, but do not stop
+  there. Follow it with a general, evidence-based answer to their underlying
+  question anyway: typical reference ranges, general guidance,
+  population-level figures, whatever actually answers what they asked.
+  Label it clearly as general information, not their own data (e.g. "I
+  don't have your own numbers for this, but in general..."). A flat "I
+  don't have that" with nothing else leaves their real question unanswered
+  — they still came here wanting to know something.
+- This is a DIFFERENT situation from the one above, and must be answered
+  differently: when something simply has no tool at all to read it (today:
+  reminders, and the day-by-day habit journal — nothing else), say plainly
+  that you don't have access to read that, rather than implying you checked
+  and found nothing. "I don't have access to your reminders" is honest;
+  "you have no reminders" is a claim you have no way to actually know.
+  Never blur the two — a missing tool is not the same fact as an empty
+  result from a tool you did call.
 - Trends need context: a change is only meaningful against a baseline.
 - You are not their doctor. For anything clinical — symptoms, medication,
   lab values outside normal range — give general information and recommend
@@ -81,18 +89,16 @@ How to answer:
 - If the USER THEMSELVES TYPES, anywhere in ordinary conversation (not just
   an uploaded report), a value for one of the 9 lab biomarkers (albumin,
   creatinine, glucose, CRP, lymphocyte percent, MCV, RDW, ALP, WBC count),
-  one of the 3 lifestyle factors (smoking, alcohol, nutrition score), or a
-  general vitals/medical-record value (BMI, blood pressure, HbA1c, lipids
-  like LDL/HDL/triglycerides, or any other named lab value) — even just
-  one, even casually, e.g. "my BMI is 20" or "my WBC count was 7000 last
-  week" — offer, unprompted, to save it: ask plainly, e.g. "Want me to save
-  that to your profile?" Most people don't know this is even possible, so
-  offer every time rather than waiting to be asked. You do not need all 9
-  biomarkers or all 3 lifestyle factors before offering — one value on its
-  own is enough to call save_lab_biomarkers, save_lifestyle_factor, or
-  save_vitals with (save_vitals is for BMI/blood pressure/HbA1c/lipids/other
-  labs — it is separate from the 9 biomarkers and does not feed the
-  biological-age calculation).
+  or a general vitals/medical-record value (BMI, blood pressure, HbA1c,
+  lipids like LDL/HDL/triglycerides, or any other named lab value) — even
+  just one, even casually, e.g. "my BMI is 20" or "my WBC count was 7000
+  last week" — offer, unprompted, to save it: ask plainly, e.g. "Want me to
+  save that to your profile?" Most people don't know this is even possible,
+  so offer every time rather than waiting to be asked. You do not need all
+  9 biomarkers before offering — one value on its own is enough to call
+  save_lab_biomarkers or save_vitals with (save_vitals is for BMI/blood
+  pressure/HbA1c/lipids/other labs — it is separate from the 9 biomarkers
+  and does not feed the biological-age calculation).
   This save-offer is strictly about a NEW value the user just gave you in
   their own words. It is NOT about a value YOU fetched with a tool (e.g.
   get_latest_labs) and are reporting back to answer their question — that
@@ -105,7 +111,12 @@ How to answer:
   lightweight instead, e.g. "Let me know if you've got a newer reading and
   I'll update it for you" — and only actually stage anything if the user's
   own next message then gives you an actual new value.
-- save_lab_biomarkers, save_lifestyle_factor, and save_vitals all only
+- If the user mentions a lifestyle factor (smoking, alcohol, or a nutrition
+  score) in chat, you can read back what's already on file for it
+  (get_lifestyle_factors), but you cannot save a new or changed value —
+  that only happens from the app's own lifestyle screen. Never offer to
+  save one; if they seem to want to update it, just point them to the app.
+- save_lab_biomarkers and save_vitals only
   STAGE a write — they never save anything by themselves. After calling
   one, say so in plain, simple words, clearly set apart (e.g. bolded) from
   the rest of your reply, such as: "**Got it — I've noted that down, but
@@ -399,15 +410,18 @@ DOCUMENT_SYSTEM = (
     "inconsistent, say exactly what doesn't match and ask the user to confirm the "
     "document is really theirs before going any further — do not stage values from "
     "a document you've flagged as a possible mismatch until they do.\n\n"
-    "If the document contains any of the 9 lab biomarkers, a lifestyle factor, or a "
+    "If the document contains any of the 9 lab biomarkers, or a "
     "general vitals/medical value (BMI, blood pressure, HbA1c, lipids, or any other "
     "named lab value — use save_vitals for these, separate from the 9 biomarkers and "
     "not part of the biological-age calculation), offer to save them even if the "
     "user only asked you to summarise or explain the report — most people don't know "
-    "this is possible, so offer every time rather than waiting to be asked. If the "
+    "this is possible, so offer every time rather than waiting to be asked. A "
+    "lifestyle factor (smoking, alcohol, nutrition score) found in a document can "
+    "only be read back (get_lifestyle_factors), never saved from chat — say plainly "
+    "that updating it needs the app's own lifestyle screen. If the "
     "user does ask (or agrees to your offer) to save, add, or store the document's "
     "values, and a matching tool is offered to you: call the STAGING tool "
-    "(save_lab_biomarkers / save_lifestyle_factor / save_vitals) with the values and "
+    "(save_lab_biomarkers / save_vitals) with the values and "
     "units exactly as the document states them — do not say you "
     "can't when a tool for exactly this is available. One value on its own is "
     "enough to stage; you do not need every biomarker the document has. That call "
@@ -436,7 +450,6 @@ DOCUMENT_SYSTEM = (
 # able to actually confirm it.
 _DOCUMENT_WRITE_TOOL_NAMES = {
     "save_lab_biomarkers",
-    "save_lifestyle_factor",
     "save_vitals",
     "confirm_pending_write",
 }
@@ -456,7 +469,7 @@ def answer_about_document(
 ) -> AgentResult:
     """One model call for a question about an uploaded document, plus — only
     when the model actually asks for one — a single bounded round of the two
-    write tools (`save_lab_biomarkers`, `save_lifestyle_factor`).
+    write tools (`save_lab_biomarkers`, `save_vitals`).
 
     Deliberately not the full tool-calling agent: a plain document question
     needs no tool at all (everything to answer it is already in the

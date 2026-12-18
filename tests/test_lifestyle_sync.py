@@ -1,7 +1,7 @@
-"""lifestyle.sync: the app's dedicated write path for smoking/alcohol/
-nutrition, and LifestyleRepository's merge-not-replace behaviour (so this
-action and the chatbot's own save_lifestyle_factor tool can both fill in
-different fields of the same factor over time without erasing each other).
+"""lifestyle.sync: the app's dedicated — and now only — write path for
+smoking/alcohol/nutrition, and LifestyleRepository's merge-not-replace
+behaviour (so two syncs, days apart, can each fill in a different field of
+the same factor without erasing what the other already set).
 """
 
 import json

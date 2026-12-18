@@ -2,12 +2,12 @@
 
 One row per (user, factor) in `user_lifestyle_factor` — not a catalog, see
 docs/biological_age_habit_pipeline_plan.md Section 2.2 for why a flat table
-is enough here. Two sources write here: the app's own `lifestyle.sync`
-action (apps/api/lifestyle_actions.py) and the chatbot's
-`save_lifestyle_factor` tool (packages/tools/health_tools.py). Either can
-set any subset of a factor's fields — `set_factor` merges into whatever is
-already stored, so one source filling in a field the other left blank
-never erases what the other already set.
+is enough here. Written only by the app's own `lifestyle.sync` action
+(apps/api/lifestyle_actions.py) — the chatbot can read this data back
+(`get_lifestyle_factors`, packages/tools/health_tools.py) but not write it;
+its old `save_lifestyle_factor` tool was removed (docs/
+chatbot_data_access.md Part 4, item A) to avoid a chat-driven write going
+stale on the app's side.
 """
 
 from __future__ import annotations
@@ -26,11 +26,10 @@ KNOWN_FACTORS = ("smoking", "alcohol", "nutrition")
 # NUMERIC_RANGES): meant to catch a typo, a unit mistake, or a hallucinated
 # value, not to second-guess a real answer.
 #
-# This is the ONE place these ranges are defined — both the app's own
-# `lifestyle.sync` action (apps/api/lifestyle_actions.py) and the chatbot's
-# `save_lifestyle_factor` tool (packages/tools/health_tools.py) validate
+# This is the ONE place these ranges are defined — the app's own
+# `lifestyle.sync` action (apps/api/lifestyle_actions.py) validates
 # against this same dict via `validate_factor_payload` below. Before this
-# was shared, the chat path had no validation at all: a bad value (a
+# existed, the write path had no validation at all: a bad value (a
 # negative years_active, a non-numeric string, a nutrition score in the
 # millions) would either compute a logically backwards contribution (a
 # "negative amount smoked" subtracting years instead of being rejected) or
@@ -125,11 +124,11 @@ class LifestyleRepository:
         """Merge `payload` into whatever is already stored for this factor —
         a field left out is not touched, same "what's sent wins, what's
         left out keeps its stored value" rule `HealthRepository.save_medical`
-        already uses for medical_report. This matters because two different
-        callers write here: the chatbot's `save_lifestyle_factor` tool and
-        the app's own `lifestyle.sync` action (apps/api/lifestyle_actions.py)
-        — one setting `years_active` today must not silently erase
-        `years_since_quit` the other set last month."""
+        already uses for medical_report. Called only by the app's own
+        `lifestyle.sync` action (apps/api/lifestyle_actions.py) — merging
+        rather than replacing matters because one sync setting
+        `years_active` today must not silently erase `years_since_quit` an
+        earlier sync set last month."""
         if factor not in KNOWN_FACTORS:
             raise ValueError(f"'{factor}' is not one of {KNOWN_FACTORS}")
         existing = self.session.execute(

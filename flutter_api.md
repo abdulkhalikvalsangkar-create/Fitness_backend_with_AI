@@ -349,7 +349,7 @@ An unknown scope string is a 400 — `scopes` must come from `available`.
 
 | scope | unlocks | current status |
 |---|---|---|
-| `profile` | name, age, sex, height, weight, goals, preferences, **and allergies/conditions/medications** (safety facts are read live, not from a cached aggregate, so a condition mentioned in chat two minutes ago is already visible) | ✅ |
+| `profile` | name, age, sex, height, weight, goals, preferences, **and allergies/conditions/medications** (safety facts are read live, not from a cached aggregate — whatever is on file via `sync.medical` is reflected immediately, with no caching delay; as of 2026-12-18 the chatbot itself only reads these, it no longer writes a new one from a chat mention — see docs/chatbot_data_access.md Part 4 item D) | ✅ |
 | `vitals` | weight, sleep, heart rate and other §4.4 metrics | ✅ |
 | `nutrition` | food logs | ✅ |
 | `activity` | workouts | ✅ |
@@ -1225,12 +1225,13 @@ about smoking can send just `smoking`. Response: `{"action": "lifestyle.sync", "
 `written` echoes back only what that call actually changed.
 
 **Within one factor, a field you don't send is left untouched, not
-blanked** — if the chatbot already stored `years_active` for this user
-from a conversation, and your onboarding screen later sends only
+blanked** — if an earlier `lifestyle.sync` call already stored
+`years_active` for this user, and a later screen sends only
 `years_since_quit`, the stored `years_active` survives; only the fields
 you actually include change. So re-sending the same factor later (e.g. the
 user edits their answer in settings) only needs to include the field that
-changed.
+changed. (`lifestyle.sync` is this data's only write path now — the
+chatbot can read it back but, as of 2026-12-18, no longer writes it.)
 
 **Biomarkers still have no dedicated app action** — no `sync`-style write
 for the 9 blood markers exists yet; that table is populated only by the

@@ -1,7 +1,7 @@
-"""Human-confirmation staging for the two chat tools that can write to a
-user's health record (`save_lab_biomarkers`, `save_lifestyle_factor`).
+"""Human-confirmation staging for the chat tools that can write to a
+user's health record (`save_lab_biomarkers`, `save_vitals`).
 
-Neither tool writes directly any more. Calling one validates the input and
+Neither tool writes directly. Calling one validates the input and
 stages it here instead, returning a token; the model is instructed (see
 `packages/chains/personal.py`'s system prompts) to describe what it found
 and ask the user to confirm in plain text, and to call
@@ -10,9 +10,11 @@ next message. That confirm step is what actually performs the write.
 
 This exists because a chat-driven write is fundamentally less trustworthy
 than one the account holder typed into their own app form directly
-(`lifestyle.sync`, `apps/api/lifestyle_actions.py`, which still writes
+(e.g. `lifestyle.sync`, `apps/api/lifestyle_actions.py`, which still writes
 immediately — there is no "whose data is this" ambiguity when the user
-fills out their own form). The source of a chat-driven write could be
+fills out their own form; the chatbot itself has no write access at all to
+that table any more — docs/chatbot_data_access.md Part 4, item A). The
+source of a chat-driven write could be
 someone else's uploaded report, a misheard statement, or the model
 misreading a number — a human confirmation step enforced here, in code,
 rather than only in a prompt instruction, is the actual backstop.

@@ -406,7 +406,7 @@ class HealthRepository:
     def latest_medical(self) -> MedicalSnapshot:
         row = self.session.execute(
             text(
-                "SELECT report_date, bmi, systolic, diastolic, hba1c, lipids, flags, "
+                "SELECT report_date, bmi, systolic, diastolic, hba1c, lipids, labs, flags, "
                 "       conditions, allergies, medications "
                 # id DESC breaks ties: several rows can share a report_date,
                 # and without it "latest" was whichever the engine happened to
@@ -431,12 +431,42 @@ class HealthRepository:
             blood_pressure=bp,
             hba1c=_f(row["hba1c"]),
             lipids=_loads(row["lipids"]) or {},
+            labs=_loads(row["labs"]) or {},
             flags=_loads(row["flags"]) or [],
             conditions=_loads(row["conditions"]) or [],
             allergies=_loads(row["allergies"]) or [],
             medications=_loads(row["medications"]) or [],
             **{field: biomarkers.get(field) for field in PHENOAGE_BIOMARKER_FIELDS},
         )
+
+    def sample_stats_for_date(self, on: date, metric: Optional[str] = None) -> list[dict[str, Any]]:
+        """Per-metric count/mean/min/max of the raw `health_sample` rows for
+        one date — the sub-day detail behind `health_metric`'s single daily
+        average (e.g. every resting-heart-rate or HRV reading that day, not
+        just the one number `get_metrics_for_date` shows)."""
+        clause = "AND metric = :m" if metric else ""
+        params: dict[str, Any] = {"uid": self.user_id, "d": on}
+        if metric:
+            params["m"] = metric
+        rows = self.session.execute(
+            text(
+                "SELECT metric, COUNT(*) AS n, AVG(sample_value) AS avg_v, "
+                "MIN(sample_value) AS min_v, MAX(sample_value) AS max_v "
+                f"FROM health_sample WHERE user_id = :uid AND sample_date = :d {clause} "
+                "GROUP BY metric ORDER BY metric"
+            ),
+            params,
+        ).mappings().all()
+        return [
+            {
+                "metric": r["metric"],
+                "sample_count": int(r["n"]),
+                "mean": round(_f(r["avg_v"]), 2) if r["avg_v"] is not None else None,
+                "min": _f(r["min_v"]),
+                "max": _f(r["max_v"]),
+            }
+            for r in rows
+        ]
 
     def latest_biomarkers(self) -> dict[str, float]:
         """Whichever of the 9 PhenoAge biomarkers the user has ever

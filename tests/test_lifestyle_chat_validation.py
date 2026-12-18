@@ -2,16 +2,19 @@
 stress-tested after its own bug: extreme/adversarial combinations across
 smoking, alcohol, and nutrition. Found: the per-category +-5 cap genuinely
 holds for every extreme numeric input (no stacking/unbounded-swing bug like
-the biomarker one), but the chat tool (save_lifestyle_factor) had NO
-validation at all, unlike save_lab_biomarkers/save_vitals and unlike the
-app's own lifestyle.sync action — so a negative years_active, a
-non-numeric string, or an absurd nutrition score would either compute a
-logically backwards contribution or crash compute_lifestyle_delta for ALL
-THREE factors at once (an uncaught ValueError, silently swallowed by the
-bio-age action's own try/except, zeroing out even the valid factors).
-Fixed by sharing one FACTOR_FIELDS validator between both write paths, and
-by isolating each factor's computation in compute_lifestyle_delta so one
-bad value can never take down the other two.
+the biomarker one). The chat tool once writing this data (save_lifestyle_
+factor) had NO validation at all — that gap is moot now since the tool was
+removed entirely (docs/chatbot_data_access.md Part 4, item A; the chatbot
+only reads this data today, via get_lifestyle_factors) — but a negative
+years_active, a non-numeric string, or an absurd nutrition score could
+still reach validate_factor_payload from the app's own lifestyle.sync
+action, and would otherwise either compute a logically backwards
+contribution or crash compute_lifestyle_delta for ALL THREE factors at
+once (an uncaught ValueError, silently swallowed by the bio-age action's
+own try/except, zeroing out even the valid factors). Fixed by
+FACTOR_FIELDS validation on that write path, and by isolating each
+factor's computation in compute_lifestyle_delta so one bad value can
+never take down the other two.
 """
 
 import unittest
@@ -21,7 +24,6 @@ from packages.biological_age.lifestyle_calculator import (
     compute_lifestyle_delta,
 )
 from packages.storage.repositories.lifestyle import validate_factor_payload
-from packages.tools.health_tools import HealthToolset
 
 
 class LifestyleCalculatorExtremeInputsTests(unittest.TestCase):
@@ -97,59 +99,6 @@ class SharedValidatorTests(unittest.TestCase):
         cleaned, error = validate_factor_payload("alcohol", {"avg_drinks_per_week": 3})
         self.assertIsNone(error)
         self.assertEqual(cleaned, {"avg_drinks_per_week": 3.0})
-
-
-class ChatToolValidationTests(unittest.TestCase):
-    """save_lifestyle_factor (the chat tool) previously had none of this —
-    only the app's lifestyle.sync action did."""
-
-    def setUp(self) -> None:
-        import sqlalchemy
-
-        engine = sqlalchemy.create_engine("sqlite:///:memory:")
-        with engine.begin() as conn:
-            conn.execute(sqlalchemy.text(
-                "CREATE TABLE user_lifestyle_factor (user_id TEXT, factor TEXT, payload TEXT, "
-                "source TEXT, confidence REAL, UNIQUE (user_id, factor))"
-            ))
-            conn.execute(sqlalchemy.text(
-                "CREATE TABLE pending_write (token TEXT PRIMARY KEY, user_id TEXT, session_id TEXT, "
-                "tool_name TEXT, payload TEXT, summary TEXT, created_at TIMESTAMP, "
-                "expires_at TIMESTAMP, consumed INTEGER)"
-            ))
-        self.session = sqlalchemy.orm.sessionmaker(bind=engine)()
-        self.addCleanup(self.session.close)
-        self.toolset = HealthToolset(self.session, "u1", "sess-a")
-
-    def test_negative_years_active_is_rejected_not_staged(self) -> None:
-        result = self.toolset.execute(
-            "save_lifestyle_factor", {"factor": "smoking", "years_active": -10}
-        )
-        self.assertIn("error", result)
-        self.assertNotIn("staged", result)
-
-    def test_non_numeric_value_is_rejected_not_staged(self) -> None:
-        result = self.toolset.execute(
-            "save_lifestyle_factor", {"factor": "nutrition", "score": "great"}
-        )
-        self.assertIn("error", result)
-
-    def test_a_valid_value_still_stages_normally(self) -> None:
-        result = self.toolset.execute(
-            "save_lifestyle_factor", {"factor": "alcohol", "avg_drinks_per_week": 3}
-        )
-        self.assertTrue(result["staged"])
-        self.assertEqual(result["preview"], {"avg_drinks_per_week": 3.0})
-
-    def test_a_field_irrelevant_to_the_given_factor_sent_as_none_is_ignored(self) -> None:
-        # Guards against a model that declares every optional tool
-        # parameter and sends the unused ones as null rather than omitting
-        # them outright.
-        result = self.toolset.execute(
-            "save_lifestyle_factor",
-            {"factor": "nutrition", "score": 70, "years_active": None},
-        )
-        self.assertTrue(result["staged"])
 
 
 if __name__ == "__main__":

@@ -1,5 +1,5 @@
 """save_vitals: BMI, blood pressure, HbA1c, lipids, and other named labs —
-staged and confirmed the same way as save_lab_biomarkers/save_lifestyle_factor,
+staged and confirmed the same way as save_lab_biomarkers,
 but deliberately a separate tool writing separate columns, since none of
 this feeds the biological-age calculation (packages/biological_age/
 phenoage_calculator.py only ever reads the 9 PHENOAGE_BIOMARKER_FIELDS).

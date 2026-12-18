@@ -1,21 +1,33 @@
-"""Capture health, fitness and preference data the user states in conversation.
+"""Extract durable facts the user states in conversation.
 
-The app already has a `sync` action for data the *client* pushes — wearables,
-manual entry, imports. This is the other half: what someone simply tells the
-assistant. "I'm 78 kilos now", "I'm allergic to peanuts", "my knee still hurts
-after the ACL repair" are all facts the system should hold, and none of them
-arrive through `sync`.
+Originally this also wrote straight to `health_metric` (weight, sleep, etc.)
+and additively merged medical facts (allergies, conditions, medications,
+pregnancy status) into `medical_report`/`user_profile` — a path around the
+app's own `sync`/`lifestyle.sync` actions for whatever someone simply told
+the assistant rather than entered in the app.
 
-Why this matters beyond convenience: the personalisation engine matches product
-ingredients against `MedicalSnapshot.allergies`. An allergy mentioned only in
-chat never reached that list, so a user could tell the assistant about a peanut
-allergy on Monday and have it scan a peanut-containing product on Tuesday
-without flagging it. Capturing it closes that gap.
+That write path was removed (docs/chatbot_data_access.md Part 4, items
+B/C/D): those tables already have a dedicated app-side sync action, and a
+chat-driven write there could go stale on the app's side with no way for
+the app to know. `packages/jobs/handlers.py::capture_profile` now only
+acts on `captured.preferences` (-> `user_memory`, which has no app-side
+equivalent to go stale against); `captured.metrics` and `captured.medical`
+below are still extracted by this chain but are currently unused by any
+caller — kept in case a future, deliberately-chosen write path wants them,
+not because anything reads them today.
+
+One consequence worth knowing: a user who tells the assistant about a new
+allergy, condition or medication in chat is no longer recorded anywhere —
+only what is entered through the app's own `sync.medical` action is. If
+that safety gap (the personalisation engine matches product ingredients
+against `MedicalSnapshot.allergies`) needs closing again, it needs a
+write path the app can also see, not a silent chat-only one.
 
 Runs as a background job (arch.md 12) — never on the critical path, because the
 answer should not wait on bookkeeping.
 
-Three safety rules govern everything here:
+Three safety rules governed the write path while it existed, and still
+constrain the extraction itself:
 
   1. EXTRACTION IS ADDITIVE for medical facts. It may add an allergy; it may
      never remove one. A model that mis-parses "I'm not allergic to nuts any
